@@ -11,7 +11,7 @@ from typing import Any
 
 from .configuration import ErgonoMouseSettings, firmware_key
 from .paths import SOURCE_ROOT, resource_path
-from .tooling import serial_ports
+from .tooling import port_details
 
 
 def manifest_path() -> Path:
@@ -84,24 +84,30 @@ def installer_status(settings: ErgonoMouseSettings | None = None) -> dict[str, A
     }
 
 
-def install_precompiled(settings: ErgonoMouseSettings, requested_port: str | None = None) -> dict[str, Any]:
+def install_precompiled(
+    settings: ErgonoMouseSettings, requested_port: str | None = None, *,
+    bootloader: bool = False, device: dict[str, str] | None = None,
+) -> dict[str, Any]:
     resolved = resolve_firmware(settings)
     if not resolved:
         return _failure("This configuration is not present in the verified firmware bundle.", "variant_missing")
+    return flash_image(resolved, requested_port, bootloader, device)
+
+
+def flash_image(
+    resolved: dict[str, Any], requested_port: str | None, bootloader: bool, device: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    # The source UI uses this same explicit avrdude path after a PlatformIO build:
+    # PlatformIO's normal upload may independently select a newly appearing port.
+    previous = port_details()
+    if not requested_port or requested_port not in previous:
+        return _failure("Refresh and select the connected Pro Micro port.", "port_missing")
+    if device is not None and previous[requested_port] != device:
+        return _failure("Selected device changed. Refresh and reselect the port.", "port_changed")
     tools = find_avrdude()
     if not tools:
-        return _failure("The packaged flashing tool is missing or damaged. Reinstall ErgonoMouse Setup.", "flasher_missing")
-    ports = serial_ports()
-    if requested_port and requested_port not in ports:
-        return _failure("The selected device is no longer connected. Reconnect it and try again.", "port_missing")
-    if not requested_port:
-        if not ports:
-            return _failure("No Pro Micro was found. Use a USB data cable, then reconnect the controller.", "no_device")
-        if len(ports) > 1:
-            return _failure("More than one serial device is connected. Select the ErgonoMouse port.", "port_required")
-        requested_port = ports[0]
-
-    boot_port = _enter_bootloader(requested_port, ports)
+        return _failure("The flashing tool is missing. Check the installation.", "flasher_missing")
+    boot_port = requested_port if bootloader else _enter_bootloader(requested_port, previous)
     executable, config = tools
     command = [
         str(executable),
@@ -119,7 +125,10 @@ def install_precompiled(settings: ErgonoMouseSettings, requested_port: str | Non
         "-U",
         f"flash:w:{resolved['path']}:i",
     ]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=45, check=False)
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=45, check=False)
+    except subprocess.TimeoutExpired:
+        return _failure("Flashing timed out. Check the port and reconnect before retrying.", "timeout")
     output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part.strip())
     if result.returncode:
         return _failure(translate_flash_error(output), "flash_failed", output, result.returncode)
@@ -133,29 +142,47 @@ def install_precompiled(settings: ErgonoMouseSettings, requested_port: str | Non
     }
 
 
-def _enter_bootloader(port: str, previous_ports: list[str]) -> str:
+def _enter_bootloader(port: str, previous: dict[str, dict[str, str]]) -> str:
+    import serial
+
     try:
-        import serial
+        with serial.Serial(port=port, baudrate=1200, timeout=0.3):
+            pass
+    except OSError as error:
+        raise RuntimeError(f"Cannot reset {port}. Close serial monitors and check permissions: {error}") from error
 
-        connection = serial.Serial(port=port, baudrate=1200, timeout=0.3)
-        connection.close()
-    except Exception:
-        return port
-
-    previous = set(previous_ports)
     deadline = time.monotonic() + 8
-    original_disappeared = False
+    disappeared = False
     while time.monotonic() < deadline:
-        current = set(serial_ports())
-        new_ports = current - previous
-        if new_ports:
-            return sorted(new_ports)[0]
+        current = port_details()
+        new = current.keys() - previous.keys()
         if port not in current:
-            original_disappeared = True
-        elif original_disappeared:
-            return port
-        time.sleep(0.15)
-    return port
+            disappeared = True
+        # A reused COM number is not identity. Require a matching USB
+        # location or serial, with no contradictory evidence in either.
+        candidate = None
+        if port in current and (disappeared or current[port] != previous[port]):
+            if new:
+                break
+            candidate = port
+        elif disappeared and len(new) == 1:
+            candidate = next(iter(new))
+        elif len(new) > 1:
+            break
+        if candidate:
+            matches = [
+                previous[port][field] == current[candidate][field]
+                for field in ("location", "serial")
+                if previous[port].get(field) and current[candidate].get(field)
+            ]
+            if matches and all(matches):
+                return candidate
+            break
+        time.sleep(0.10)
+    raise RuntimeError(
+        "Could not identify the bootloader safely. Double-tap Reset, refresh, select the "
+        "temporary bootloader port and check the bootloader box before retrying."
+    )
 
 
 def translate_flash_error(output: str) -> str:

@@ -81,6 +81,74 @@ class ServerTests(unittest.TestCase):
         self.assertIn("available", body)
         self.assertFalse(body["connected"])
 
+    def test_windowed_errors_still_return_json(self):
+        with mock.patch("app.server.sys.stderr", None):
+            for error, code in ((OSError("busy"), 400), (AttributeError("port vanished"), 500)):
+                with mock.patch("app.server.status", side_effect=error), self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"{self.base_url}/api/status", timeout=3)
+                self.assertEqual(ctx.exception.code, code)
+                self.assertIn("error", json.load(ctx.exception))
+
+    def test_windowed_serial_failure_has_body(self):
+        request = urllib.request.Request(f"{self.base_url}/api/serial/open", data=b'{"port":"COM7","device":{}}')
+        with mock.patch("app.server.sys.stderr", None), mock.patch("app.server.port_details", return_value={"COM7": {}}):
+            with mock.patch("app.server.serial_session.open", side_effect=OSError("busy")), self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(request, timeout=3)
+        self.assertEqual(ctx.exception.code, 400)
+        self.assertEqual(json.load(ctx.exception), {"ok": False, "error": "busy"})
+
+    def test_axis_apply_and_acknowledgment_are_not_persistence_proof(self):
+        with mock.patch("app.server.serial_session") as session:
+            session.session_id = "current"
+            session.live = True
+            session.status.return_value = {"live": True}
+            mapping = {"inverted": ["TX"], "swapGroups": False}
+            session.set_axis_mapping.return_value = mapping
+            for save in (False, True):
+                req = urllib.request.Request(
+                    f"{self.base_url}/api/serial/axis-mapping",
+                    headers={"X-Setup-Session": "current"}, data=json.dumps({**mapping, "save": save}).encode(),
+                )
+                with urllib.request.urlopen(req, timeout=3) as response:
+                    result = json.load(response)
+                self.assertTrue(result["applied"])
+                self.assertEqual(result["saveAcknowledged"], save)
+                self.assertFalse(result["persistenceVerified"])
+
+    def test_rejects_previous_session_and_reused_port(self):
+        with mock.patch("app.server.serial_session") as session, mock.patch("app.server.port_details", return_value={"COM7": {"serial": "new"}}):
+            session.session_id = "new"
+            for endpoint in ("serial/axis-mapping", "serial/tune", "serial/keymap", "serial/open", "install", "flash"):
+                request = urllib.request.Request(
+                    f"{self.base_url}/api/{endpoint}", headers={"X-Setup-Session": "old"},
+                    data=json.dumps({"port": "COM7", "device": {"serial": "old"}}).encode(),
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(request, timeout=3)
+                self.assertEqual(ctx.exception.code, 400)
+            session.open.assert_not_called()
+            session.close.assert_not_called()
+            session.set_axis_mapping.assert_not_called()
+            session.tune.assert_not_called()
+            session.set_keymap.assert_not_called()
+
+    def test_partial_tune_request_does_not_inject_defaults(self):
+        with mock.patch("app.server.serial_session") as session:
+            session.session_id = "current"
+            session.live = True
+            session.status.return_value = {"live": True}
+            session.tune.return_value = {"vertical": 2}
+            req = urllib.request.Request(
+                f"{self.base_url}/api/serial/tune", headers={"X-Setup-Session": "current"},
+                data=b'{"vertical":2}',
+            )
+            with urllib.request.urlopen(req, timeout=3) as response:
+                self.assertEqual(json.load(response)["levels"], {"vertical": 2})
+            session.tune.assert_called_once_with(
+                movement=None, vertical=2, rotation=None, stability=None,
+                curve_mode=None, curve_precision=None, curve_boost=None,
+            )
+
     def test_rejects_unknown_configuration_fields(self) -> None:
         request = urllib.request.Request(
             f"{self.base_url}/api/configure",

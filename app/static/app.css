@@ -144,7 +144,7 @@ button { color: inherit; }
 .install-glyph.working span { background: var(--accent-soft); color: var(--accent); font-size: 18px; letter-spacing: 2px; }
 .install-glyph.success { border-color: #a8dbc4; background: var(--success-soft); }.install-glyph.success span { border-radius: 50%; background: var(--success); color: white; font-size: 18px; }
 .install-glyph.failure { border-color: #efbcbc; background: #fff0f0; }.install-glyph.failure span { border-radius: 50%; background: var(--danger); color: white; font-size: 18px; }
-.install-progress { height: 5px; margin-top: 24px; overflow: hidden; border-radius: 9px; background: #e4e9ee; }.install-progress i { display: block; width: 12%; height: 100%; border-radius: inherit; background: var(--accent); transition: width .45s ease; }.port-picker { display: block; margin-top: 10px; }.port-picker span { margin-right: 10px; color: var(--muted); font-size: 10px; }
+.install-progress { height: 5px; margin-top: 24px; overflow: hidden; border-radius: 9px; background: #e4e9ee; }.install-progress i { display: block; width: 12%; height: 100%; border-radius: inherit; background: var(--accent); transition: width .45s ease; }
 .technical-details { font-size: 10px; }.technical-details > div, .technical-details > details { padding: 0 15px 12px; }.technical-details pre, .terminal pre { max-height: 210px; overflow: auto; white-space: pre; padding: 12px; border-radius: 8px; background: #11161b; color: #d4dde4; font: 10px/1.55 ui-monospace, monospace; }
 
 .calibration-connect-card { padding: 14px 16px; display: grid; grid-template-columns: 42px 1fr auto; align-items: center; gap: 13px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-soft); }.calibration-device { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 11px; background: var(--ink); color: #9ab6ff; font-size: 10px; font-weight: 800; }.calibration-connect-card b, .calibration-connect-card small { display: block; }.calibration-connect-card b { font-size: 12px; }.calibration-connect-card small { margin-top: 3px; color: var(--muted); font-size: 10px; }.calibration-connect-card.connected { border-color: #b9e2d0; background: var(--success-soft); }
@@ -220,4 +220,15 @@ button { color: inherit; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+.port-tools { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 16px; font-size: 13px; }
+.port-tools select { width: min(36vw, 430px); min-width: 0; text-overflow: ellipsis; }
+.boot-option { display: block; margin: 12px 0; font-size: 13px; color: var(--muted); }
+@media (max-width: 700px) {
+  .app-header { flex-wrap: wrap; height: 110px; }
+  .port-tools { order: 3; width: 100%; padding: 0; }
+  .port-tools select { flex: 1; }
+  .app-body, .setup-screen { height: calc(100vh - 110px); }
+  .screen-area, .setup-screen { min-height: 0; overflow-y: auto; }
 }

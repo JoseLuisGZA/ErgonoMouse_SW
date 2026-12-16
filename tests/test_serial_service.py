@@ -40,6 +40,9 @@ class SerialServiceTests(unittest.TestCase):
         session = SerialSession()
         connection = Mock(is_open=True)
         session._connection = connection
+        connection.write.side_effect = lambda data: session._append(
+            "<b2,1,3" if data.startswith(b">b") else "<" + chr(data[1]) + "10000"
+        )
         with patch("app.serial_service.time.sleep"):
             levels = session.tune(
                 movement=5,
@@ -107,13 +110,16 @@ class SerialServiceTests(unittest.TestCase):
         session = SerialSession()
         connection = Mock(is_open=True)
         session._connection = connection
+        connection.write.side_effect = lambda data: session._append(
+            "<b2,1,3" if data.startswith(b">b") else "<" + chr(data[1]) + "10000"
+        )
         with patch("app.serial_service.time.sleep"):
             result = session.set_keymap([2, 1, 3])
         self.assertEqual(result, [2, 1, 3])
         payload = b"".join(call.args[0] for call in connection.write.call_args_list).decode("ascii")
         self.assertIn(">k1\r\n", payload)
         self.assertIn(">k100\r\n", payload)
-        self.assertTrue(payload.endswith(">v\r\n"))
+        self.assertTrue(payload.endswith(">v\r\n>b\r\n"))
         with self.assertRaisesRegex(ValueError, "exactly once"):
             session.set_keymap([1, 1, 2])
 
@@ -122,11 +128,14 @@ class SerialServiceTests(unittest.TestCase):
         connection = Mock(is_open=True)
         session._connection = connection
         with patch("app.serial_service.time.sleep"):
+            replies = iter(["<a10000", "<g100", "<g100", "<j10000", "<g100"])
+            connection.write.side_effect = lambda _: session._append(next(replies))
+            session.set_axis_mapping(["TZ", "RZ"], True)
             result = session.set_axis_mapping(["TZ", "RZ"], True, save=True)
         self.assertEqual(result, {"inverted": ["TZ", "RZ"], "swapGroups": True})
         payload = b"".join(call.args[0] for call in connection.write.call_args_list).decode("ascii")
         self.assertIn(">a100\r\n", payload)
-        self.assertTrue(payload.endswith(">j\r\n"))
+        self.assertEqual(payload, ">a100\r\n>g\r\n>g\r\n>j\r\n>g\r\n")
         with self.assertRaisesRegex(ValueError, "selected from"):
             session.set_axis_mapping(["BAD"], False)
 

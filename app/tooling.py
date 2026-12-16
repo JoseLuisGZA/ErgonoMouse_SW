@@ -20,28 +20,36 @@ def find_pio() -> str | None:
     return shutil.which("pio") or shutil.which("platformio")
 
 
-def serial_ports() -> list[str]:
+def port_details() -> dict[str, dict[str, str]]:
+    devices = {}
     try:
         from serial.tools import list_ports
 
-        discovered = sorted(
-            {
-                port.device
-                for port in list_ports.comports()
-                if port.device
-                and (
-                    port.vid is not None
-                    or re.search(r"(?:ttyACM|ttyUSB|cu\.usbmodem|cu\.usbserial)", port.device)
-                    or (sys.platform == "win32" and re.fullmatch(r"COM\d+", port.device, re.IGNORECASE))
-                )
+        for port in list_ports.comports():
+            name = port.device
+            if not name or not (
+                port.vid is not None
+                or re.search(r"(?:ttyACM|ttyUSB|cu\.usbmodem|cu\.usbserial)", name)
+                or (sys.platform == "win32" and re.fullmatch(r"COM\d+", name, re.IGNORECASE))
+            ):
+                continue
+            usb = f"USB {port.vid:04X}:{port.pid:04X}" if None not in (port.vid, port.pid) else ""
+            devices[name] = {
+                "description": port.description or "",
+                "usb": usb,
+                "location": port.location or "",
+                "serial": port.serial_number or "",
             }
-        )
-        if discovered or sys.platform in {"win32", "darwin"}:
-            return discovered
+        if devices or sys.platform in {"win32", "darwin"}:
+            return dict(sorted(devices.items()))
     except ImportError:
         pass
     patterns = ("/dev/ttyACM*", "/dev/ttyUSB*", "/dev/cu.usbmodem*", "/dev/cu.usbserial*")
-    return sorted({port for pattern in patterns for port in glob.glob(pattern)})
+    return {name: {} for name in sorted({port for pattern in patterns for port in glob.glob(pattern)})}
+
+
+def serial_ports() -> list[str]:
+    return list(port_details())
 
 
 def status() -> dict[str, Any]:
@@ -58,7 +66,8 @@ def status() -> dict[str, Any]:
         )
         pio_version = (result.stdout or result.stderr).strip()
 
-    ports = serial_ports()
+    details = port_details()
+    ports = list(details)
     from .configuration import load_settings
     from .installer import installer_status
     from .serial_service import serial_session
@@ -71,7 +80,7 @@ def status() -> dict[str, Any]:
         "installer": packaged,
         "serial": serial_session.status(),
         "config": {"ok": CONFIG_PATH.exists(), "path": _display_path(CONFIG_PATH)},
-        "device": {"ok": bool(ports), "ports": ports},
+        "device": {"ok": bool(ports), "ports": ports, "details": details},
     }
 
 
@@ -120,7 +129,7 @@ def run_platformio(target: str = "build", timeout: int = 300) -> dict[str, Any]:
             env={**os.environ, "PLATFORMIO_SETTING_ENABLE_TELEMETRY": "No"},
         )
     except subprocess.TimeoutExpired as error:
-        output = (error.stdout or "") + (error.stderr or "")
+        output = "".join(str(part or "") for part in (error.stdout, error.stderr))
         return {"ok": False, "exit_code": 124, "output": f"{output}\nOperation timed out.".strip()}
 
     output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part.strip())

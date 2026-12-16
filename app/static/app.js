@@ -26,7 +26,7 @@ function buildMotionStages() {
   }
   stages.push(
     { autoStart: false, mode: "11", title: "Find the centre", help: "Take your hand off the controller. It will measure its resting position and idle noise.", start: "Find centre", done: "Centre found", wait: 2600 },
-    { autoStart: false, mode: "20", title: "Capture full travel", help: "Take your time for 30 seconds. Push, pull, twist, and tilt fully in every direction, making sure you reach the complete travel in each direction.", start: "Start 30-second check", done: "Travel captured", wait: 32500 },
+    { autoStart: false, mode: "20", title: "Capture full travel", help: "Take your time for 30 seconds. Push, pull, twist, and tilt fully in every direction, reaching full travel. Disconnect cannot cancel capture; reconnect after about 33 seconds from start.", start: "Start 30-second check", done: "Travel captured", wait: 32500 },
     { autoStart: true, mode: "4", title: "Verify all six motions", help: "Check move left/right, forward/back, up/down, and rotation around all three axes.", done: "All motions work", wait: 0 },
   );
   return stages;
@@ -40,6 +40,12 @@ const state = {
   installed: false,
   installing: false,
   completed: false,
+  session: null,
+  connecting: false,
+  settingsReady: false,
+  travelUntil: 0,
+  savingAxes: false,
+  refreshing: false,
   serialSequence: 0,
   serialTimer: null,
   serialPollInFlight: false,
@@ -78,11 +84,14 @@ function toast(message, isError = false) {
 }
 
 async function request(path, options = {}) {
+  const session = path.startsWith("/api/serial/") ? state.session : null;
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
+    ...(path.startsWith("/api/serial/") && { signal: AbortSignal.timeout(path.includes("/output") ? 4000 : 12000) }),
+    headers: { "Content-Type": "application/json", ...(session && { "X-Setup-Session": session }) },
     ...options,
   });
   const payload = await response.json();
+  if (session && path !== "/api/serial/close" && (session !== state.session || (payload.session && payload.session !== session))) throw new Error("Controller session changed.");
   if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
   return payload;
 }
@@ -156,6 +165,7 @@ function checkTemplate(label, ok, detail) {
 }
 
 function renderStatus(data) {
+  const oldDevice = selectedDevice();
   state.status = data;
   const portable = data.mode === "portable";
   const installReady = portable ? data.installer.ready : data.platformio.ok;
@@ -165,13 +175,11 @@ function renderStatus(data) {
     checkTemplate("Setup app", true, portable ? "Portable edition" : `Python ${data.python.version}`),
     checkTemplate(portable ? "Verified firmware" : "Build tools", installReady, portable ? `${data.installer.variantCount} variants ready` : (data.platformio.version || "PlatformIO missing")),
     checkTemplate("Configuration", data.config.ok, data.config.ok ? "Saved locally" : "Created before installation"),
-    checkTemplate("Controller", data.device.ok, data.device.ok ? ports.join(", ") : "Not connected"),
+    checkTemplate("Serial ports", data.device.ok, data.device.ok ? ports.join(", ") : "Not connected"),
   ].join("");
 
   state.configured = data.config.ok;
-  state.canTune = data.config.ok && data.device.ok;
-  populatePorts(ports);
-  renderConnection(data.device.ok, ports[0]);
+  populatePorts(ports, oldDevice);
   configureInstallMode(portable);
   updateActionAvailability();
 }
@@ -181,23 +189,33 @@ function renderConnection(connected, port) {
   $("#detectingState").hidden = connected;
   $("#detectedState").hidden = !connected;
   $("#connectContinue").disabled = !connected;
-  $("#detectedPort").textContent = connected ? `${friendlyPort(port)} · Ready` : "USB device connected";
-  if (!state.connectedForCalibration) $("#connectCalibration").disabled = !connected;
+  $("#detectedPort").textContent = connected ? `${port} · Not yet verified` : "USB device connected";
 }
 
-function friendlyPort(port = "") {
-  if (/^COM\d+$/i.test(port)) return `USB controller on ${port}`;
-  if (port.includes("usbmodem")) return "USB controller detected";
-  return port.split("/").pop() || "USB controller detected";
+function selectedDevice() {
+  const port = $("#devicePort").value;
+  return { port, device: state.status?.device.details?.[port] };
 }
 
-function populatePorts(ports) {
+function populatePorts(ports, previous) {
   const select = $("#devicePort");
-  const selected = select.value;
-  select.innerHTML = ports.length
-    ? ports.map((port) => `<option value="${escapeHtml(port)}">${escapeHtml(friendlyPort(port))}</option>`).join("")
-    : '<option value="">No device detected</option>';
-  if (ports.includes(selected)) select.value = selected;
+  const options = [new Option(ports.length ? "Select the Pro Micro port" : "No serial ports found", "")];
+  for (const port of ports) {
+    const { description, usb } = state.status.device.details[port];
+    options.push(new Option([port, description, usb].filter(Boolean).join(" · "), port));
+  }
+  // Do not collapse a native dropdown on every automatic refresh.
+  if (JSON.stringify(options.map(o => o.text)) !== JSON.stringify([...select.options].map(o => o.text))) {
+    select.replaceChildren(...options);
+  }
+  const current = state.status.device.details[previous.port];
+  if (previous.port && current && JSON.stringify(current) === JSON.stringify(previous.device)) {
+    select.value = previous.port;
+  } else {
+    select.value = "";
+    $("#bootloaderPort").checked = false;
+    if (previous.port) toast("Port missing or changed. Select the controller again.", true);
+  }
 }
 
 function configureInstallMode(portable) {
@@ -208,20 +226,39 @@ function configureInstallMode(portable) {
 }
 
 function updateActionAvailability() {
-  const hasDevice = Boolean(state.status && state.status.device.ok);
+  const { port, device } = selectedDevice();
+  const locked = state.installing || state.connecting || state.connectedForCalibration;
+  const hasDevice = Boolean(port && device);
+  $("#devicePort").disabled = locked;
+  $("#refreshPorts").hidden = state.connectedForCalibration;
+  $("#refreshPorts").disabled = locked;
+  $("#releasePort").hidden = !state.connectedForCalibration;
+  $("#bootloaderPort").disabled = locked || !hasDevice;
+  renderConnection(hasDevice, port);
+  $("#installContinue").disabled = !hasDevice;
   state.canTune = hasDevice && state.configured;
-  $("#installFirmware").disabled = state.installing || !hasDevice || !state.configured;
-  $("#connectCalibration").disabled = !hasDevice || state.connectedForCalibration;
-  $("#resumeTuning").hidden = !state.canTune;
+  $("#installFirmware").disabled = locked || !hasDevice || !state.configured;
+  $("#connectCalibration").disabled = !hasDevice || locked;
+  $("#resumeTuning").hidden = !state.configured;
+  $("#resumeTuning").disabled = !state.canTune || locked;
+  $("#readyFineTune").disabled = !hasDevice || locked;
 }
 
 async function refreshStatus(silent = false) {
+  if (state.refreshing || state.installing || state.connectedForCalibration || state.connecting) return;
+  state.refreshing = true;
   if (!silent) $("#refreshStatus").disabled = true;
   try {
-    renderStatus(await request("/api/status"));
+    const data = await request("/api/status");
+    if (!state.installing && !state.connecting && !state.connectedForCalibration) renderStatus(data);
   } catch (error) {
-    if (!silent) toast(error.message, true);
+    if (!state.installing && !state.connecting && !state.connectedForCalibration) {
+      $("#devicePort").value = "";
+      updateActionAvailability();
+      toast(error.message, true);
+    }
   } finally {
+    state.refreshing = false;
     if (!silent) $("#refreshStatus").disabled = false;
   }
 }
@@ -384,7 +421,8 @@ function resetInstallUI() {
 
 async function installFirmware() {
   if (state.installing) return;
-  if (!state.status || !state.status.device.ok) {
+  const target = { ...selectedDevice(), bootloader: $("#bootloaderPort").checked };
+  if (!target.port || !target.device) {
     toast("Connect the ErgonoMouse before installing.", true);
     showScreen(1);
     return;
@@ -392,6 +430,7 @@ async function installFirmware() {
   const portable = state.status.mode === "portable";
   const button = $("#installFirmware");
   state.installing = true;
+  updateActionAvailability();
   button.disabled = true;
   showInstallState("installWorking");
   startInstallProgress();
@@ -400,7 +439,7 @@ async function installFirmware() {
     if (portable) {
       result = await request("/api/install", {
         method: "POST",
-        body: JSON.stringify({ port: $("#devicePort").value || null }),
+        body: JSON.stringify(target),
       });
       if (!result.ok) throw new Error(result.message);
     } else {
@@ -409,9 +448,9 @@ async function installFirmware() {
       $("#terminalOutput").textContent = build.output || "";
       if (!build.ok) throw new Error("Firmware could not be built. Open technical details for the log.");
       $("#installWorkingText").textContent = "Installing firmware. Don’t unplug the controller.";
-      result = await request("/api/flash", { method: "POST", body: "{}" });
+      result = await request("/api/flash", { method: "POST", body: JSON.stringify(target) });
       $("#terminalOutput").textContent += `\n${result.output || ""}`;
-      if (!result.ok) throw new Error("Firmware could not be installed. Open technical details for the log.");
+      if (!result.ok) throw new Error(result.message || "Firmware could not be installed. Open technical details for the log.");
     }
     window.clearInterval(state.installProgressTimer);
     $("#installProgressBar").style.width = "100%";
@@ -420,8 +459,7 @@ async function installFirmware() {
     showInstallState("installSuccess");
     button.hidden = true;
     $("#installContinue").hidden = false;
-    toast("Firmware installed successfully.");
-    await refreshStatus(true);
+    toast("After restart, choose your controller again in the Port menu.");
   } catch (error) {
     window.clearInterval(state.installProgressTimer);
     state.installing = false;
@@ -432,6 +470,11 @@ async function installFirmware() {
     button.disabled = false;
     button.innerHTML = "Try again <span>↻</span>";
     toast(error.message, true);
+  } finally {
+    $("#devicePort").value = "";
+    $("#bootloaderPort").checked = false;
+    updateActionAvailability();
+    await refreshStatus(true);
   }
 }
 
@@ -470,8 +513,9 @@ function renderMotionStage() {
     dot.classList.toggle("active", dotIndex === state.motionStage);
     dot.classList.toggle("complete", dotIndex < state.motionStage);
   });
+  $("#finishCalibration").disabled = true;
   if (state.motionStage >= motionStages.length) {
-    $("#finishCalibration").disabled = false;
+    $("#finishCalibration").disabled = !state.connectedForCalibration;
     $("#runMotionStage").hidden = true;
   } else {
     $("#runMotionStage").hidden = false;
@@ -482,13 +526,14 @@ function renderMotionStage() {
 }
 
 async function startCurrentMotionStage() {
-  if (state.motionStage >= motionStages.length || state.motionStageRunning || state.motionStageActivating) return;
+  if (!state.connectedForCalibration || state.currentScreen !== 5 || state.motionStage >= motionStages.length || state.motionStageRunning || state.motionStageActivating) return;
   const stage = motionStages[state.motionStage];
   const button = $("#runMotionStage");
   state.motionStageActivating = true;
   renderMotionStage();
   try {
     await request("/api/serial/command", { method: "POST", body: JSON.stringify({ mode: stage.mode }) });
+    if (stage.mode === "20") state.travelUntil = Date.now() + stage.wait;
     if (stage.kind === "buttons") state.detectedControls = new Set();
     state.motionStageRunning = true;
     state.motionStageActivating = false;
@@ -496,7 +541,9 @@ async function startCurrentMotionStage() {
     if (stage.wait) {
       button.disabled = true;
       button.textContent = "Measuring…";
+      const session = state.session;
       window.setTimeout(() => {
+        if (!session || session !== state.session) return;
         button.disabled = false;
         button.textContent = stage.done;
       }, stage.wait);
@@ -514,19 +561,26 @@ function activateAutomaticMotionStage() {
   if (stage?.autoStart) startCurrentMotionStage();
 }
 
-async function connectCalibration(showErrors = true) {
+async function connectCalibration() {
+  const target = selectedDevice();
+  if (!target.port || !target.device || state.connecting || state.connectedForCalibration) return false;
+  state.connecting = true;
+  updateActionAvailability();
   state.autoConnectAttempted = true;
   $("#connectCalibration").disabled = true;
   try {
     const result = await request("/api/serial/open", {
       method: "POST",
-      body: JSON.stringify({ port: $("#devicePort").value }),
+      body: JSON.stringify(target),
     });
-    if (!result.ok) throw new Error(result.error || "Could not connect");
+    if (!result.ok || !result.live || !result.session || result.port !== target.port) {
+      throw new Error("No verified controller response.");
+    }
+    state.session = result.session;
     state.connectedForCalibration = true;
     $("#calibrationConnectCard").classList.add("connected");
     $("#calibrationConnectTitle").textContent = "Live connection ready";
-    $("#calibrationConnectHelp").textContent = friendlyPort(result.port || $("#devicePort").value);
+    $("#calibrationConnectHelp").textContent = result.port;
     $("#connectCalibration").hidden = true;
     $("#disconnectCalibration").hidden = false;
     $("#disconnectCalibration").disabled = false;
@@ -537,13 +591,16 @@ async function connectCalibration(showErrors = true) {
     state.serialSequence = 0;
     window.clearInterval(state.serialTimer);
     state.serialTimer = window.setInterval(pollSerialOutput, SERIAL_POLL_INTERVAL_MS);
-    await request("/api/serial/command", { method: "POST", body: JSON.stringify({ mode: "40" }) });
     renderMotionStage();
     return true;
   } catch (error) {
-    if (showErrors) toast(error.message, true);
-    updateActionAvailability();
+    $("#calibrationConnectTitle").textContent = "Connection failed";
+    $("#calibrationConnectHelp").textContent = error.message;
+    toast(error.message, true);
     return false;
+  } finally {
+    state.connecting = false;
+    updateActionAvailability();
   }
 }
 
@@ -552,14 +609,10 @@ async function prepareMotionConnection() {
   state.autoConnecting = true;
   try {
     await refreshStatus(true);
-    if (!state.status?.device?.ok) return;
+    if (!selectedDevice().port || state.currentScreen !== 5) return;
     $("#calibrationConnectTitle").textContent = "Connecting automatically…";
     $("#calibrationConnectHelp").textContent = "Opening the local live link to your controller.";
-    const connected = await connectCalibration(false);
-    if (!connected) {
-      $("#calibrationConnectTitle").textContent = "Connect for testing";
-      $("#calibrationConnectHelp").textContent = "Automatic connection failed. Select Connect to retry.";
-    }
+    await connectCalibration();
   } finally {
     state.autoConnecting = false;
   }
@@ -568,20 +621,45 @@ async function prepareMotionConnection() {
 async function disconnectCalibration() {
   window.clearInterval(state.serialTimer);
   state.serialTimer = null;
-  try {
-    await request("/api/serial/close", { method: "POST", body: "{}" });
-  } catch (error) {
-    toast(error.message, true);
-  }
+  if (!state.session) return;
+  const closing = request("/api/serial/close", { method: "POST", body: "{}" });
+  state.session = null;
   state.connectedForCalibration = false;
+  state.settingsReady = false;
+  state.connecting = true;
+  resetResponseControls();
+  state.keyMapping = [];
+  state.axisMapping = { inverted: [], swapGroups: false };
+  renderAxisMapping();
+  renderKeyMapping();
+  setupMotionStages();
+  updateLiveVisualization({});
+  $("#motionSummary").textContent = "No current motion data.";
+  $("#calibrationTerminal").hidden = true;
+  $("#calibrationOutput").textContent = "";
+  $("#calibrationOutputPreview").textContent = "";
   $("#calibrationConnectCard").classList.remove("connected");
   $("#calibrationConnectTitle").textContent = "Connect for testing";
   $("#calibrationConnectHelp").textContent = "This opens a private live link to the controller.";
+  if (state.travelUntil > Date.now()) {
+    const warning = "Travel capture continues after disconnect. Wait about 33 seconds from its start before reconnecting.";
+    $("#calibrationConnectHelp").textContent = warning;
+    toast(warning, true);
+  }
+  state.travelUntil = 0;
   $("#connectCalibration").hidden = false;
   $("#disconnectCalibration").hidden = true;
   updateActionAvailability();
   updateTuningAvailability();
-  renderMotionStage();
+  try {
+    await closing;
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    state.connecting = false;
+    updateActionAvailability();
+    await refreshStatus(true);
+  }
 }
 
 async function runMotionStage() {
@@ -598,10 +676,14 @@ async function runMotionStage() {
 }
 
 async function pollSerialOutput() {
-  if (state.serialPollInFlight) return;
+  const session = state.session;
+  if (!session || state.serialPollInFlight) return;
   state.serialPollInFlight = true;
   try {
     const result = await request(`/api/serial/output?after=${state.serialSequence}`);
+    if (!result.live || result.session !== session || result.port !== selectedDevice().port) {
+      throw new Error("Controller disconnected or motion data stopped. Refresh and reconnect.");
+    }
     state.serialSequence = result.sequence;
     updateLiveVisualization(result.telemetry);
     if (result.lines.length) {
@@ -626,9 +708,12 @@ async function pollSerialOutput() {
         if (changed) renderMotionStage();
       }
     }
-    if (!result.connected && state.connectedForCalibration) disconnectCalibration();
   } catch (error) {
-    window.clearInterval(state.serialTimer);
+    if (session === state.session) {
+      toast(error.message, true);
+      await disconnectCalibration();
+      $("#calibrationConnectHelp").textContent = error.message;
+    }
   } finally {
     state.serialPollInFlight = false;
   }
@@ -645,20 +730,36 @@ function continueToTuning() {
   state.tuningBackScreen = 5;
   request("/api/serial/command", { method: "POST", body: JSON.stringify({ mode: "40" }) }).catch(() => {});
   showScreen(6);
-  loadKeyMapping();
-  loadAxisMapping();
+  loadControllerSettings();
 }
 
 async function enterDirectTuning(returnScreen) {
   state.tuningBackScreen = returnScreen;
   await refreshStatus(true);
-  if (!state.status?.device?.ok) {
+  if (!selectedDevice().port) {
     toast("Connect your ErgonoMouse before fine-tuning.", true);
     return;
   }
   if (!state.connectedForCalibration && !await connectCalibration()) return;
   showScreen(6);
-  await Promise.all([loadKeyMapping(), loadAxisMapping()]);
+  await loadControllerSettings();
+}
+
+async function loadControllerSettings() {
+  const session = state.session;
+  if (!session) return;
+  state.settingsReady = false;
+  updateTuningAvailability();
+  try {
+    await Promise.all([loadKeyMapping(), loadAxisMapping()]);
+    if (session !== state.session) return;
+    state.settingsReady = true;
+    updateTuningAvailability();
+  } catch (error) {
+    if (session !== state.session) return;
+    $("#tuningStatus").textContent = error.message;
+    toast(error.message, true);
+  }
 }
 
 async function leaveTuning() {
@@ -669,6 +770,12 @@ async function leaveTuning() {
 
 const tuningLabels = ["", "Very gentle", "Gentle", "Softer", "Relaxed", "Balanced", "Responsive", "Quick", "Fast", "Very fast"];
 const stabilityLabels = ["", "Very light", "Light", "Low", "Moderate", "Balanced", "Steady", "Firm", "Strong", "Very firm"];
+
+function resetResponseControls() {
+  $$(".tuning-row input").forEach((input) => { input.value = input.defaultValue; });
+  $("#curveMode").value = "adaptive";
+  renderTuningLabels();
+}
 
 function tuningPayload() {
   return {
@@ -695,14 +802,18 @@ function renderTuningLabels() {
 function renderKeyMapping(mapping = state.keyMapping) {
   const count = hidKeyCount();
   $("#keyMappingCard").hidden = count === 0;
-  if (!count) return;
+  if (!count) {
+    state.keyMapping = [];
+    $("#keyMapRows").replaceChildren();
+    return;
+  }
   if (!Array.isArray(mapping) || mapping.length !== count) mapping = Array.from({ length: count }, (_, index) => index + 1);
   state.keyMapping = mapping;
   const options = Array.from({ length: count }, (_, index) => `<option value="${index + 1}">Key ${index + 1}</option>`).join("");
   $("#keyMapRows").innerHTML = mapping.map((logical, physical) => `<label class="key-map-row"><span>Physical ${physical + 1}</span><select aria-label="Logical key for physical key ${physical + 1}" data-key-map="${physical}">${options}</select></label>`).join("");
   $$('[data-key-map]').forEach((select, index) => {
     select.value = String(mapping[index]);
-    select.disabled = !state.connectedForCalibration;
+    select.disabled = !state.settingsReady;
   });
 }
 
@@ -710,12 +821,9 @@ async function loadKeyMapping() {
   const count = hidKeyCount();
   renderKeyMapping();
   if (!count || !state.connectedForCalibration) return;
-  try {
-    const result = await request("/api/serial/keymap");
-    renderKeyMapping(result.mapping);
-  } catch (error) {
-    toast(error.message, true);
-  }
+  const result = await request("/api/serial/keymap");
+  if (result.mapping.length !== count) throw new Error("Key count differs from the local configuration. Check the selected controller.");
+  renderKeyMapping(result.mapping);
 }
 
 async function saveKeyMapping({ quiet = false } = {}) {
@@ -723,10 +831,11 @@ async function saveKeyMapping({ quiet = false } = {}) {
   if (new Set(mapping).size !== mapping.length) {
     throw new Error("Assign each logical key exactly once.");
   }
-  if (!mapping.length) return;
+  if (!mapping.length || mapping.every((value, i) => value === state.keyMapping[i])) return false;
   const result = await request("/api/serial/keymap", { method: "POST", body: JSON.stringify({ mapping }) });
   renderKeyMapping(result.mapping);
   if (!quiet) toast("Key assignments saved to the controller.");
+  return true;
 }
 
 function renderAxisMapping(mapping = state.axisMapping) {
@@ -735,7 +844,7 @@ function renderAxisMapping(mapping = state.axisMapping) {
   $("#swapAxisGroups").checked = state.axisMapping.swapGroups;
   $$('[data-axis-invert]').forEach((control) => {
     control.checked = inverted.has(control.dataset.axisInvert);
-    control.disabled = !state.connectedForCalibration;
+    control.disabled = !state.settingsReady;
   });
 }
 
@@ -746,30 +855,53 @@ function axisMappingPayload() {
   };
 }
 
-async function loadAxisMapping() {
-  renderAxisMapping();
-  if (!state.connectedForCalibration) return;
-  try {
-    const result = await request("/api/serial/axis-mapping");
-    renderAxisMapping(result.mapping);
-  } catch (error) {
-    toast(error.message, true);
+function sameAxes(mapping, expected) {
+  return mapping?.swapGroups === expected.swapGroups && Array.isArray(mapping.inverted) &&
+    mapping.inverted.length === expected.inverted.length &&
+    mapping.inverted.every((axis, i) => axis === expected.inverted[i]);
+}
+
+async function readCurrentAxes() {
+  const result = await request("/api/serial/axis-mapping");
+  const mapping = result.mapping;
+  if (!state.session || result.session !== state.session || !result.live ||
+      typeof mapping?.swapGroups !== "boolean" || !Array.isArray(mapping.inverted)) {
+    throw new Error("Cannot verify controller axes. Reconnect before saving.");
   }
+  const axes = $$("[data-axis-invert]").map(control => control.dataset.axisInvert);
+  const inverted = axes.filter(axis => mapping.inverted.includes(axis));
+  if (!sameAxes(mapping, { inverted, swapGroups: mapping.swapGroups })) {
+    throw new Error("Invalid axis mapping. Reconnect before saving.");
+  }
+  return mapping;
+}
+
+async function loadAxisMapping() {
+  renderAxisMapping(await readCurrentAxes());
 }
 
 async function saveAxisMapping({ persist = false, quiet = false } = {}) {
-  if (!state.connectedForCalibration) throw new Error("Connect the controller before changing axis mapping.");
+  if (!state.connectedForCalibration || !state.settingsReady || !state.session) {
+    throw new Error("Connect the controller before changing axis mapping.");
+  }
+  const displayed = axisMappingPayload();
+  if (persist && !sameAxes(state.axisMapping, displayed)) {
+    throw new Error("Axis preview not confirmed. Reopen Tune to check it.");
+  }
   const result = await request("/api/serial/axis-mapping", {
     method: "POST",
-    body: JSON.stringify({ ...axisMappingPayload(), save: persist }),
+    body: JSON.stringify({ ...displayed, save: persist }),
   });
+  if (result.session !== state.session || !result.live || result.applied !== true ||
+      (persist && result.saveAcknowledged !== true) || !sameAxes(result.mapping, displayed)) {
+    throw new Error("Axis settings not confirmed. Reopen Tune to check them.");
+  }
   renderAxisMapping(result.mapping);
-  if (!quiet) $("#tuningStatus").textContent = persist ? "Axis mapping saved" : "Axis mapping applied live";
+  if (!quiet) $("#tuningStatus").textContent = "Axes applied and read back. Apply to save.";
 }
 
 function resetKeyMapping() {
-  const count = hidKeyCount();
-  renderKeyMapping(Array.from({ length: count }, (_, index) => index + 1));
+  $$("[data-key-map]").forEach((select, i) => { select.value = String(i + 1); });
   $("#tuningStatus").textContent = "Default key order selected — select Apply to save";
 }
 
@@ -786,73 +918,115 @@ async function resetCenter() {
   } catch (error) {
     toast(error.message, true);
   } finally {
-    button.disabled = false;
+    button.disabled = !state.settingsReady || state.savingAxes;
     button.textContent = "Reset centre";
   }
 }
 
 function updateTuningAvailability() {
-  const connected = state.connectedForCalibration;
+  const connected = state.connectedForCalibration && state.settingsReady && !state.savingAxes;
+  $("#recommendedTuning").disabled = !connected;
+  $("#tuningBack").disabled = state.savingAxes;
+  $("#releasePort").disabled = state.savingAxes;
   $("#applyTuning").disabled = !connected;
   $("#finishTuning").disabled = !connected;
   $("#resetCenter").disabled = !connected;
   $("#resetKeyMap").disabled = !connected;
   $$(".tuning-row input, .tuning-row select, [data-key-map], #swapAxisGroups, [data-axis-invert]").forEach((control) => { control.disabled = !connected; });
   $("#tuningStatus").textContent = connected
-    ? "Controller connected — adjustments apply live"
-    : "Connect the controller to adjust it live";
+    ? "Response starts at suggested values. Only edits are sent."
+    : state.connectedForCalibration ? "Checking settings…" : "Reconnect from Test motion or return to Fine-tune.";
 }
 
-async function saveTuning() {
-  if (!state.connectedForCalibration) throw new Error("Reconnect the controller from Test motion before tuning.");
-  $("#tuningStatus").textContent = "Applying settings…";
-  const result = await request("/api/serial/tune", { method: "POST", body: JSON.stringify(tuningPayload()) });
-  if (!result.ok) throw new Error(result.error || "Could not apply tuning");
-  $("#tuningStatus").textContent = "Settings applied to the controller";
+async function saveTuning(field) {
+  const session = state.session;
+  const levels = tuningPayload();
+  const changes = field ? { [field]: levels[field] } : levels;
+  $("#tuningStatus").textContent = "Applying response…";
+  try {
+    const result = await request("/api/serial/tune", { method: "POST", body: JSON.stringify(changes) });
+    if (!result.ok) throw new Error(result.error || "Could not apply tuning");
+    $("#tuningStatus").textContent = "Response save acknowledged";
+  } catch (error) {
+    // A group may be partially written. Do not let Finish hide a failed edit.
+    if (session === state.session) state.settingsReady = false;
+    throw new Error(error.message + " Reconnect to check settings.");
+  }
 }
 
 async function persistTuningChanges() {
-  await saveTuning();
+  const session = state.session;
+  if (!session || !state.settingsReady) throw new Error("Reconnect before tuning.");
+  // A reconnect reads RAM, which can still contain an unsaved preview.
+  // Never infer EEPROM state from the absence of edits in this session.
+  const current = await readCurrentAxes();
+  if (session !== state.session || !sameAxes(current, state.axisMapping) ||
+      !sameAxes(current, axisMappingPayload())) {
+    throw new Error("Axis settings changed. Reopen Tune to check them.");
+  }
   await saveKeyMapping({ quiet: true });
+  if (session !== state.session) throw new Error("Controller session changed.");
   await saveAxisMapping({ persist: true, quiet: true });
-  $("#tuningStatus").textContent = "Changes saved to the controller";
+  $("#tuningStatus").textContent = "Controller confirmed the save. Optional: unplug, reconnect and reopen Tune to check your axis settings.";
 }
 
 async function applyTuning() {
   const button = $("#applyTuning");
-  button.disabled = true;
   button.textContent = "Applying…";
   try {
     await persistTuningChanges();
-    toast("Tuning changes saved.");
-  } catch (error) {
-    toast(error.message, true);
+    toast($("#tuningStatus").textContent);
   } finally {
     button.textContent = "Apply";
-    button.disabled = !state.connectedForCalibration;
   }
 }
 
 async function finishTuning() {
-  const button = $("#finishTuning");
-  button.disabled = true;
+  const session = state.session;
+  await persistTuningChanges();
+  if (session !== state.session) throw new Error("Controller session changed.");
+  await request("/api/setup/complete", { method: "POST", body: "{}" });
+  if (session !== state.session) return;
+  state.completed = true;
+  await disconnectCalibration();
+  showScreen(7);
+}
+
+async function withAxisLock(action) {
+  if (state.savingAxes || !state.settingsReady || !state.session) return;
+  state.savingAxes = true;
+  updateTuningAvailability();
   try {
-    await persistTuningChanges();
-    state.completed = true;
-    await request("/api/setup/complete", { method: "POST", body: "{}" });
-    $("#resumeTuning").hidden = false;
-    await disconnectCalibration();
-    showScreen(7);
+    await action();
   } catch (error) {
+    renderAxisMapping();
+    $("#tuningStatus").textContent = error.message;
     toast(error.message, true);
-    button.disabled = false;
+  } finally {
+    state.savingAxes = false;
+    const message = $("#tuningStatus").textContent;
+    updateTuningAvailability();
+    if (state.connectedForCalibration) $("#tuningStatus").textContent = message;
   }
 }
 
+async function navigate(index) {
+  if (state.installing || state.connecting || state.savingAxes) return;
+  if (state.connectedForCalibration) await disconnectCalibration();
+  showScreen(index);
+}
+
 function bindEvents() {
-  $$('[data-go]').forEach((button) => button.addEventListener("click", () => showScreen(button.dataset.go)));
-  $$('[data-back]').forEach((button) => button.addEventListener("click", () => showScreen(state.currentScreen - 1)));
-  $("#brandHome").addEventListener("click", (event) => { event.preventDefault(); showScreen(0); });
+  $$('[data-go]').forEach((button) => button.addEventListener("click", () => navigate(button.dataset.go)));
+  $$('[data-back]').forEach((button) => button.addEventListener("click", () => navigate(state.currentScreen - 1)));
+  $("#brandHome").addEventListener("click", (event) => { event.preventDefault(); navigate(0); });
+  $("#devicePort").addEventListener("change", () => {
+    $("#bootloaderPort").checked = false;
+    state.autoConnectAttempted = true;
+    updateActionAvailability();
+  });
+  $("#refreshPorts").addEventListener("click", () => refreshStatus(false));
+  $("#releasePort").addEventListener("click", disconnectCalibration);
   $("#refreshStatus").addEventListener("click", () => refreshStatus(false));
   $("#prepareFirmware").addEventListener("click", prepareFirmware);
   $("#installFirmware").addEventListener("click", installFirmware);
@@ -866,24 +1040,26 @@ function bindEvents() {
   $("#toggleLiveData").addEventListener("click", () => {
     setLiveDataExpanded($("#calibrationOutput").hidden);
   });
-  $("#finishTuning").addEventListener("click", finishTuning);
-  $("#applyTuning").addEventListener("click", applyTuning);
-  $("#recommendedTuning").addEventListener("click", async () => {
-    ["translationTune", "verticalTune", "rotationTune", "stabilityTune", "curvePrecision", "curveBoost"].forEach((id) => { $(`#${id}`).value = "5"; });
-    $("#curveMode").value = "adaptive";
-    renderTuningLabels();
-    try { await saveTuning(); } catch (error) { toast(error.message, true); }
-  });
-  $$(".tuning-row input").forEach((input) => {
+  $("#finishTuning").addEventListener("click", () => withAxisLock(finishTuning));
+  $("#applyTuning").addEventListener("click", () => withAxisLock(applyTuning));
+  $("#recommendedTuning").addEventListener("click", () => withAxisLock(async () => {
+    resetResponseControls();
+    await saveTuning();
+  }));
+  const responseFields = {
+    translationTune: "movement", verticalTune: "vertical", rotationTune: "rotation",
+    stabilityTune: "stability", curvePrecision: "curvePrecision", curveBoost: "curveBoost", curveMode: "curveMode",
+  };
+  Object.entries(responseFields).forEach(([id, field]) => {
+    const input = $(`#${id}`);
     input.addEventListener("input", () => { renderTuningLabels(); $("#tuningStatus").textContent = "Release to apply"; });
-    input.addEventListener("change", async () => { try { await saveTuning(); } catch (error) { toast(error.message, true); } });
+    input.addEventListener("change", () => withAxisLock(() => saveTuning(field)));
   });
-  $("#curveMode").addEventListener("change", async () => { renderTuningLabels(); try { await saveTuning(); } catch (error) { toast(error.message, true); } });
   $("#resetCenter").addEventListener("click", resetCenter);
   $("#resetKeyMap").addEventListener("click", resetKeyMapping);
   $$("#swapAxisGroups, [data-axis-invert]").forEach((control) => {
     control.addEventListener("change", async () => {
-      try { await saveAxisMapping(); } catch (error) { toast(error.message, true); }
+      await withAxisLock(saveAxisMapping);
     });
   });
 
@@ -918,7 +1094,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const hashStep = state.inspectMode ? Number(window.location.hash.match(/step-(\d)/)?.[1]) : 0;
   showScreen(Number.isFinite(hashStep) && hashStep > 0 ? hashStep : 0, false);
   state.statusTimer = window.setInterval(() => {
-    if ([1, 4].includes(state.currentScreen) && !state.connectedForCalibration) refreshStatus(true);
+    if ([0, 1, 4, 5, 7].includes(state.currentScreen) && !state.connectedForCalibration) refreshStatus(true);
     if (state.currentScreen === 5 && !state.connectedForCalibration) prepareMotionConnection();
   }, 2200);
 });

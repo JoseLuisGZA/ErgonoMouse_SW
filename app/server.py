@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import sys
 import threading
+import traceback
 import webbrowser
 from dataclasses import asdict
 from http import HTTPStatus
@@ -22,20 +24,53 @@ from .configuration import (
     render_config,
     write_config,
 )
-from .installer import install_precompiled, installer_status
-from .paths import resource_path
+from .installer import flash_image, install_precompiled, installer_status
+from .paths import IS_FROZEN, resource_path
 from .serial_service import serial_session
-from .tooling import run_platformio, status
+from .tooling import port_details, run_platformio, status
 
 
 STATIC_ROOT = resource_path("app", "static")
 MAX_BODY_SIZE = 128 * 1024
+# A serial exchange may consist of several writes and replies. Keep polls
+# independent, but never let another browser tab interleave or redirect writes.
+DEVICE_LOCK = threading.Lock()
 
 
 class SetupHandler(BaseHTTPRequestHandler):
     server_version = "ErgonoMouseSetup/0.1"
 
-    def do_GET(self) -> None:  # noqa: N802 - stdlib HTTP handler API
+    def do_GET(self) -> None:  # noqa: N802
+        self._dispatch(self._get)
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._dispatch(self._post)
+
+    def _dispatch(self, handler) -> None:
+        path = urlparse(self.path).path
+        exchange = path.startswith("/api/serial/") and path not in {"/api/serial/output", "/api/serial/status"}
+        try:
+            if exchange or path in {"/api/install", "/api/flash"}:
+                with DEVICE_LOCK:
+                    if exchange and path != "/api/serial/open":
+                        token = self.headers.get("X-Setup-Session")
+                        if not token or token != serial_session.session_id:
+                            raise RuntimeError("The controller session changed. Reconnect before continuing.")
+                        if path != "/api/serial/close" and not serial_session.live:
+                            serial_session.close()
+                            raise RuntimeError("Motion data stopped. Refresh the ports and reconnect.")
+                    handler()
+            else:
+                handler()
+        except (ValueError, RuntimeError, OSError) as error:
+            self._json({"ok": False, "error": str(error)}, status_code=HTTPStatus.BAD_REQUEST)
+        except Exception:
+            if sys.stderr is not None:
+                traceback.print_exc()
+            self._json({"ok": False, "error": "Setup request failed. Check the connection and restart Setup."},
+                       status_code=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _get(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/api/status":
@@ -93,7 +128,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             return
         self.send_error(HTTPStatus.NOT_FOUND)
 
-    def do_POST(self) -> None:  # noqa: N802 - stdlib HTTP handler API
+    def _post(self) -> None:
         path = urlparse(self.path).path
         try:
             if path == "/api/configure":
@@ -115,17 +150,24 @@ class SetupHandler(BaseHTTPRequestHandler):
             if path == "/api/build":
                 self._json(run_platformio("build"))
                 return
-            if path == "/api/flash":
-                self._json(run_platformio("flash"))
-                return
-            if path == "/api/install":
+            if path in {"/api/install", "/api/flash"}:
                 body = self._request_json()
+                port = self._selected_port(body)
+                serial_session.require_idle(port)
+                bootloader = body.get("bootloader") is True
                 serial_session.close()
-                self._json(install_precompiled(load_settings(), body.get("port")))
+                if path == "/api/install":
+                    self._json(install_precompiled(load_settings(), port, bootloader=bootloader, device=body["device"]))
+                else:
+                    image = PROJECT_ROOT / ".pio" / "build" / "micro" / "firmware.hex"
+                    if IS_FROZEN or not image.is_file():
+                        raise ValueError("Build firmware from source before flashing")
+                    self._json(flash_image({"path": image, "key": "micro"}, port, bootloader, body["device"]))
                 return
             if path == "/api/serial/open":
                 body = self._request_json()
-                self._json({"ok": True, **serial_session.open(str(body.get("port", "")))})
+                port = self._selected_port(body)
+                self._json({"ok": True, **serial_session.open(port)})
                 return
             if path == "/api/serial/close":
                 serial_session.close()
@@ -148,9 +190,9 @@ class SetupHandler(BaseHTTPRequestHandler):
                     vertical=body.get("vertical"),
                     rotation=body.get("rotation"),
                     stability=body.get("stability"),
-                    curve_mode=body.get("curveMode", "adaptive"),
-                    curve_precision=body.get("curvePrecision", 5),
-                    curve_boost=body.get("curveBoost", 5),
+                    curve_mode=body.get("curveMode"),
+                    curve_precision=body.get("curvePrecision"),
+                    curve_boost=body.get("curveBoost"),
                 )
                 self._json({"ok": True, "levels": levels, **serial_session.status()})
                 return
@@ -173,7 +215,9 @@ class SetupHandler(BaseHTTPRequestHandler):
                     swap_groups=body.get("swapGroups"),
                     save=body.get("save", False),
                 )
-                self._json({"ok": True, "mapping": mapping, **serial_session.status()})
+                self._json({"ok": True, "mapping": mapping, "applied": True,
+                            "saveAcknowledged": body.get("save", False), "persistenceVerified": False,
+                            **serial_session.status()})
                 return
         except (ValueError, RuntimeError, OSError, TypeError, json.JSONDecodeError) as error:
             self._json({"ok": False, "error": str(error)}, status_code=HTTPStatus.BAD_REQUEST)
@@ -182,8 +226,15 @@ class SetupHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:
         # Keep the terminal quiet except for errors and the app's own status messages.
-        if args and str(args[1]).startswith(("4", "5")):
+        if sys.stderr is not None and len(args) > 1 and str(args[1]).startswith(("4", "5")):
             super().log_message(format, *args)
+
+    @staticmethod
+    def _selected_port(body: dict[str, Any]) -> str:
+        port, device = body.get("port"), body.get("device")
+        if not isinstance(port, str) or not port or not isinstance(device, dict) or port_details().get(port) != device:
+            raise ValueError("Selected port missing or changed. Refresh and select the Pro Micro.")
+        return port
 
     def _request_json(self) -> dict[str, Any]:
         try:

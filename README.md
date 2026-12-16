@@ -44,12 +44,22 @@ Open <http://127.0.0.1:8765> if the browser does not open automatically.
 The first-run walkthrough will:
 
 1. Welcome the user with a private, account-free five-minute setup;
-2. Find the controller automatically and explain USB recovery in plain language;
+2. List serial ports and explain how to select the controller and recover USB;
 3. Identify the Free or Complete build through visual, physical questions;
 4. Prevent impossible pin combinations without exposing firmware internals;
 5. Install the matching verified firmware with a single primary action;
 6. Validate centre, travel and all six motions one task at a time;
 7. Finish with a concise readiness summary and an optional advanced path.
+
+### Selecting a port (Setup 4.4.1-rc.1)
+
+Use **Port** in the header, even if only one port is listed. On Windows, compare Device Manager → Ports (COM & LPT) before and after unplugging the Pro Micro, then reconnect and **Refresh**. Select the returning port, not an unrelated COM1. Names and USB IDs are hints; clones are supported. Close serial monitors if the port is busy. **Disconnect** before switching controllers.
+
+For an existing 4.4.0 setup, select the controller and choose **Fine-tune existing setup**; no firmware reinstall is needed. A live connection requires axis readback and fresh motion data. Axis changes preview immediately. **Apply** and **Save and finish** require matching runtime readback and a save acknowledgment. To verify retention, unplug and reconnect the controller, then reopen Tune and check the switches.
+
+Response sliders start at suggested values, not controller readback. Changing one saves just that response group; **Apply all recommended** explicitly sets all response groups. Apply and Finish do not send untouched sliders. During full travel capture, disconnect releases the port but cannot stop the controller’s measurement. Wait about 33 seconds from capture start before reconnecting or installing.
+
+For a new install, wait for the board to restart, refresh and reselect its normal port before **Test motion**. If Setup cannot safely follow the port change, double-tap Reset, refresh, select the temporary bootloader port, check the bootloader box and retry immediately. Never use that box for the normal running controller.
 
 ## Command line
 

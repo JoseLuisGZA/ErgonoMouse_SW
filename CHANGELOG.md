@@ -2,6 +2,13 @@
 
 All notable ErgonoMouse SW releases are documented here. Tags use the `ergonomouse-sw-vX.Y.Z` prefix to avoid collisions with upstream firmware tags.
 
+## 4.4.1-rc.1 — Explicit Setup port selection (#1)
+
+- Choose and refresh a named serial port across Install, Test motion and Tune. USB details are hints, not a device whitelist.
+- Verify the live controller and axis mapping replies, report save acknowledgments separately from power-cycle persistence, and surface serial and HTTP failures.
+- Require positive bootloader identity, save only edited response groups, check parameter and key replies, and explain the travel capture reconnect delay.
+- Setup only; no firmware or EEPROM format changes.
+
 ## 4.4.0 — Guided live tuning and verified motion
 
 - Added structured live six-axis, key and wheel feedback with a configuration-aware 3D cube and controller visualization.

@@ -16,6 +16,12 @@
           <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
           <span>ErgonoMouse <b>Setup</b></span>
         </a>
+        <div class="port-tools">
+          <label for="devicePort">Port</label>
+          <select id="devicePort"><option value="">Select a serial port</option></select>
+          <button type="button" class="text-button" id="refreshPorts">Refresh</button>
+          <button type="button" class="text-button" id="releasePort" hidden>Disconnect</button>
+        </div>
         <div class="header-actions">
           <button class="help-button" id="openAbout" type="button">About</button>
         </div>
@@ -53,7 +59,7 @@
             <div class="screen-copy welcome-copy">
               <p class="eyebrow">Welcome</p>
               <h1 id="welcomeTitle">Let’s set up your<br />ErgonoMouse.</h1>
-              <p class="lead">We’ll find your controller, match the model you printed, install the right firmware, and check its motion.</p>
+              <p class="lead">New controller? Choose Get started. Already set up? Choose your controller in the Port menu above, then select Fine-tune existing setup.</p>
               <div class="time-note"><span>≈ 5 min</span><span>No account</span><span>No command line</span></div>
               <div class="welcome-actions">
                 <button class="primary-button" type="button" data-go="1">Get started <span>→</span></button>
@@ -66,7 +72,7 @@
             <div class="screen-copy compact-copy">
               <p class="step-kicker">Step 1 of 7</p>
               <h1 id="connectTitle">Connect your controller.</h1>
-              <p class="lead">Use a USB data cable. Leave the ErgonoMouse resting on the desk while we find it.</p>
+              <p class="lead">Connect with a USB data cable. The Port menu updates automatically.</p>
             </div>
 
             <div class="connect-stage" id="connectStage">
@@ -77,17 +83,17 @@
               </div>
               <div class="detecting-state" id="detectingState">
                 <span class="spinner"></span>
-                <div><b>Looking for ErgonoMouse…</b><small>This updates automatically.</small></div>
+                <div><b>Choose your controller in the Port menu</b><small>Not sure which port? Unplug the controller, wait for its port to disappear, then reconnect and choose the port that returns.</small></div>
               </div>
               <div class="detected-state" id="detectedState" hidden>
                 <span class="success-ring">✓</span>
-                <div><b>Controller found</b><small id="detectedPort">USB device connected</small></div>
+                <div><b>Port selected</b><small id="detectedPort">USB device connected</small></div>
               </div>
             </div>
 
             <details class="help-disclosure">
               <summary>Not showing up?</summary>
-              <div><b>Try these in order:</b><ol><li>Reconnect both ends of the cable.</li><li>Try a cable known to transfer phone data.</li><li>Try another USB port—avoid unpowered hubs.</li><li>Double-tap Reset on the Pro Micro.</li></ol></div>
+              <div><b>Try these in order:</b><ol><li>Reconnect both ends of the cable.</li><li>Try a cable known to transfer phone data.</li><li>Try another USB port—avoid unpowered hubs.</li><li>Select Refresh to check the Port menu again.</li></ol></div>
             </details>
 
             <div class="screen-actions">
@@ -210,7 +216,7 @@
               <div id="installSuccess" class="install-state" hidden>
                 <div class="install-glyph success"><span>✓</span></div>
                 <h2>Firmware installed</h2>
-                <p>The controller restarted successfully.</p>
+                <p>After restart, choose your controller’s normal port again in the Port menu, then select Test motion.</p>
               </div>
               <div id="installFailure" class="install-state" hidden>
                 <div class="install-glyph failure"><span>!</span></div>
@@ -219,7 +225,7 @@
               </div>
             </div>
 
-            <label class="port-picker" hidden><span>Connected device</span><select id="devicePort"><option value="">No device detected</option></select></label>
+            <label class="boot-option"><input id="bootloaderPort" type="checkbox"> Recovery only: I double-tapped Reset and selected the temporary bootloader port.</label>
             <details class="technical-details">
               <summary>Technical details</summary>
               <div id="checks"></div>
@@ -253,7 +259,7 @@
             </div>
 
             <div class="motion-test-card" id="motionTestCard">
-              <div class="motion-visual live-motion-visual" aria-label="Live controller motion">
+              <div class="motion-visual live-motion-visual" aria-label="Controller motion">
                 <div class="cube-stage" aria-hidden="true">
                   <div class="cube-scene"><div class="motion-cube-position" id="motionCubePosition"><div class="motion-cube" id="motionCube"><i class="front">Front</i><i class="back">Back</i><i class="right">R</i><i class="left">L</i><i class="top">Top</i><i class="bottom">Bottom</i></div></div></div>
                   <div class="axis-guide"><span class="axis-line axis-x"><b>X</b></span><span class="axis-line axis-y"><b>Y</b></span><span class="axis-line axis-z"><b>Z</b></span></div>
@@ -271,7 +277,7 @@
               </div>
               <div class="motion-instructions">
                 <span id="motionCounter">Preparing checks</span>
-                <h2 id="motionStageTitle">Live controller check</h2>
+                <h2 id="motionStageTitle">Controller check</h2>
                 <p id="motionStageHelp">The first applicable check starts automatically after connection.</p>
                 <div id="controlChecklist" class="control-checklist" hidden aria-live="polite"></div>
                 <button id="runMotionStage" class="primary-button" type="button" disabled>Start this check</button>
@@ -281,7 +287,7 @@
             <div class="stage-dots" id="stageDots" aria-label="Motion test progress"></div>
             <span id="calibrationBadge" hidden>Not connected</span>
             <div id="calibrationTerminal" class="terminal calibration-terminal" hidden>
-              <div class="terminal-heading"><span class="live-dot"></span> Live controller data <button id="toggleLiveData" class="text-button" type="button">Expand</button></div>
+              <div class="terminal-heading"><span class="live-dot"></span> Controller data <button id="toggleLiveData" class="text-button" type="button">Expand</button></div>
               <p id="calibrationOutputPreview" class="terminal-preview">Waiting for data…</p>
               <pre id="calibrationOutput" hidden>Waiting for data…</pre>
             </div>
@@ -304,7 +310,7 @@
             <div class="tuning-layout">
               <figure class="tuning-photo"><img src="/assets/ergonomouse-main.webp" alt="ErgonoMouse controller ready for tuning" /></figure>
               <div class="tuning-controls">
-                <div class="tuning-heading"><div><b>Response</b><small id="tuningStatus">Recommended settings selected</small></div><button id="recommendedTuning" class="text-button" type="button">Reset recommended</button></div>
+                <div class="tuning-heading"><div><b>Response</b><small id="tuningStatus">Suggested values, not controller readback</small></div><button id="recommendedTuning" class="text-button" type="button">Apply all recommended</button></div>
                 <label class="tuning-row"><span><b>Movement speed</b><small>Left, right, forward, and back</small></span><input id="translationTune" type="range" min="1" max="9" value="5" list="tuningScale" /><output for="translationTune">Balanced</output></label>
                 <label class="tuning-row"><span><b>Lift / push speed</b><small>Up and down motion</small></span><input id="verticalTune" type="range" min="1" max="9" value="5" list="tuningScale" /><output for="verticalTune">Balanced</output></label>
                 <label class="tuning-row"><span><b>Rotation speed</b><small>Tilt and twist</small></span><input id="rotationTune" type="range" min="1" max="9" value="5" list="tuningScale" /><output for="rotationTune">Balanced</output></label>
@@ -353,11 +359,11 @@
             <div class="complete-burst" aria-hidden="true"><i></i><i></i><i></i><span>✓</span></div>
             <p class="eyebrow">Setup complete</p>
             <h1 id="completeTitle">Your ErgonoMouse<br />is ready.</h1>
-            <p class="lead">Your configuration is saved locally. You can return here any time to adjust or reinstall it.</p>
+            <p class="lead">Optional check: power-cycle the controller (unplug it and plug it back in), choose it in the Port menu, then select Fine-tune controller to check your settings.</p>
             <div class="completion-summary">
-              <div><span>✓</span><b>Firmware installed</b></div>
-              <div><span>✓</span><b>Motion checked</b></div>
-              <div><span>✓</span><b>Settings saved locally</b></div>
+              <div><span>✓</span><b>Axis settings matched</b></div>
+              <div><span>✓</span><b>Controller confirmed the save</b></div>
+              <div><span>✓</span><b>Setup complete</b></div>
             </div>
             <div class="complete-actions">
               <button class="primary-button" id="readyFineTune" type="button">Fine-tune controller</button>

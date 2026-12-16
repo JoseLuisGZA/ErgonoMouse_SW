@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+import uuid
 from collections import deque
 from typing import Any
 
@@ -17,6 +18,7 @@ CURVE_BOOST = {1: 0.65, 2: 0.8, 3: 0.95, 4: 1.05, 5: 1.15, 6: 1.25, 7: 1.33, 8: 
 TELEMETRY_PATTERN = re.compile(
     r"^@TEL,(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+),(-?\d+),(\d+),(-?\d+)$"
 )
+PE_OK = "10000"  # parameterMenu.h: executeProgCommand prints the integer result
 AXIS_NAMES = ("TX", "TY", "TZ", "RX", "RY", "RZ")
 
 MOVEMENT_SENSITIVITY = {1: 1.6, 2: 1.42, 3: 1.25, 4: 1.12, 5: 1.0, 6: 0.9, 7: 0.8, 8: 0.72, 9: 0.65}
@@ -39,10 +41,18 @@ class SerialSession:
     def __init__(self) -> None:
         self._connection: Any = None
         self._reader: threading.Thread | None = None
-        self._stop = threading.Event()
+        self.session_id: str | None = None
+        self._travel_until: dict[str, float] = {}
+        self._reader_failed = False
         self._lock = threading.Lock()
         self._lines: deque[dict[str, Any]] = deque(maxlen=800)
         self._sequence = 0
+        self.port: str | None = None
+        self._clear_data()
+
+    def _clear_data(self) -> None:
+        self._lines.clear()
+        self._last_frame: float | None = None
         self._telemetry = {
             "translation": [0, 0, 0],
             "rotation": [0, 0, 0],
@@ -55,7 +65,6 @@ class SerialSession:
         self._wheel_direction = 0
         self._wheel_direction_until = 0.0
         self._telemetry_enabled = False
-        self.port: str | None = None
 
     @property
     def available(self) -> bool:
@@ -68,9 +77,22 @@ class SerialSession:
 
     @property
     def connected(self) -> bool:
-        return bool(self._connection and getattr(self._connection, "is_open", False))
+        connection = self._connection
+        return bool(not self._reader_failed and connection and connection.is_open)
+
+    @property
+    def live(self) -> bool:
+        # Centre finding and travel setup can block telemetry for two seconds.
+        last = self._last_frame
+        return self.connected and last is not None and time.monotonic() - last < 4.0
+
+    def require_idle(self, port: str | None) -> None:
+        if port and (remaining := self._travel_until.get(port, 0) - time.monotonic()) > 0:
+            raise RuntimeError(f"{port}: travel capture is busy. Wait about {int(remaining) + 1} seconds "
+                               "before retrying. Disconnect cannot cancel capture.")
 
     def open(self, port: str) -> dict[str, Any]:
+        self.require_idle(port)
         if not self.available:
             raise RuntimeError("Serial support is missing from this installation")
         if port not in serial_ports():
@@ -78,32 +100,57 @@ class SerialSession:
         self.close()
         import serial
 
-        self._connection = serial.Serial(port=port, baudrate=115200, timeout=0.15)
+        try:
+            connection = serial.Serial(port=port, baudrate=115200, timeout=0.1, write_timeout=1)
+        except OSError as error:
+            raise RuntimeError(f"Cannot open {port}. Close other serial tools and check permissions: {error}") from error
+        self._connection = connection
+        self._reader_failed = False
         self.port = port
-        self._stop.clear()
-        self._reader = threading.Thread(target=self._read_loop, name="ergonomouse-serial", daemon=True)
-        self._reader.start()
-        self._telemetry_enabled = False
-        return self.status()
+        try:
+            connection.reset_input_buffer()
+            self._reader = threading.Thread(target=self._read_loop, args=(connection,), daemon=True)
+            self._reader.start()
+            # Do not send mode changes or settings to a silent or unrelated device.
+            self.axis_mapping()
+            with self._lock:
+                self._last_frame = None
+            self.command("40")
+            deadline = time.monotonic() + 2
+            while self.connected and time.monotonic() < deadline:
+                if self.live:
+                    self.session_id = uuid.uuid4().hex
+                    return self.status()
+                time.sleep(0.02)
+            raise RuntimeError("No current motion telemetry")
+        except Exception as error:
+            self.close()
+            raise RuntimeError(f"{port}: {error}. Check the selected port and ErgonoMouse firmware. "
+                               "If travel capture started, wait 33 seconds from its start before retrying.") from error
 
     def close(self) -> None:
-        self._stop.set()
-        connection = self._connection
-        if connection and self._telemetry_enabled:
+        self.session_id = None
+        with self._lock:
+            connection = self._connection
+            self._connection = None
+            self.port = None
+            enabled = self._telemetry_enabled
+            self._clear_data()
+        if connection and enabled and not self._reader_failed:
             try:
+                # Debug 40 streams even with >e0. -1 is the firmware's
+                # normal off mode. During travel these may only be queued.
+                connection.write(b"-1\r\n")
                 connection.write(b">e0\r\n")
-                connection.flush()
             except Exception:
                 pass
-        self._connection = None
-        self.port = None
         if connection:
             try:
                 connection.close()
             except Exception:
                 pass
         reader = self._reader
-        if reader and reader is not threading.current_thread():
+        if reader and reader.is_alive() and reader is not threading.current_thread():
             reader.join(timeout=1)
         self._reader = None
         self._telemetry_enabled = False
@@ -114,11 +161,12 @@ class SerialSession:
             raise ValueError("Unsupported calibration command")
         if not self.connected:
             raise RuntimeError("Connect to the ErgonoMouse before starting calibration")
+        self.require_idle(self.port)
         if normalized != "ESC" and not self._telemetry_enabled:
             self._program_command(">e1")
             self._telemetry_enabled = True
         payload = "\x1b" if normalized == "ESC" else f"{normalized}\r\n"
-        self._connection.write(payload.encode("ascii"))
+        self._send_input(payload)
 
     def input(self, value: str) -> None:
         normalized = value.strip()
@@ -130,52 +178,61 @@ class SerialSession:
             raise ValueError("Enter a number, q, or ESC")
         if not self.connected:
             raise RuntimeError("Connect to the ErgonoMouse before sending device input")
+        self._send_input(payload)
+
+    def _send_input(self, payload: str) -> None:
+        self.require_idle(self.port)
         self._connection.write(payload.encode("ascii"))
+        # calcMinMax ignores commands for 2 s setup + 30 s capture.
+        # Keep the deadline across disconnects, even if the UI reloads.
+        if self.port and payload != "\x1b" and 20 <= float(payload) < 21:
+            self._travel_until[self.port] = time.monotonic() + 32.5
+
+    def _ack(self, command: str) -> None:
+        if self._reply(command) != PE_OK:
+            raise RuntimeError(f"Controller rejected {command}; changes may be partial. Check settings before retrying.")
 
     def tune(
         self,
-        movement: int,
-        vertical: int,
-        rotation: int,
-        stability: int,
-        curve_mode: str = "adaptive",
-        curve_precision: int = 5,
-        curve_boost: int = 5,
+        movement: int | None = None,
+        vertical: int | None = None,
+        rotation: int | None = None,
+        stability: int | None = None,
+        curve_mode: str | None = None,
+        curve_precision: int | None = None,
+        curve_boost: int | None = None,
     ) -> dict[str, Any]:
-        levels = {
-            "movement": self._tuning_level("movement", movement),
-            "vertical": self._tuning_level("vertical", vertical),
-            "rotation": self._tuning_level("rotation", rotation),
-            "stability": self._tuning_level("stability", stability),
-            "curvePrecision": self._tuning_level("curve precision", curve_precision),
-            "curveBoost": self._tuning_level("curve boost", curve_boost),
-        }
-        if curve_mode not in CURVE_MODES:
-            raise ValueError("curve mode must be linear, precision, or adaptive")
-        levels["curveMode"] = curve_mode
+        # Only write the parameter group explicitly edited in this session.
+        levels: dict[str, Any] = {}
+        parameters = []
+        for name, value, indices, table in (
+            ("stability", stability, (1,), STABILITY_DEADZONE),
+            ("movement", movement, (2, 3), MOVEMENT_SENSITIVITY),
+            ("vertical", vertical, (4, 5), VERTICAL_SENSITIVITY),
+            ("rotation", rotation, (10, 11, 12), ROTATION_SENSITIVITY),
+            ("curveMode", curve_mode, (13,), CURVE_MODES),
+            ("curvePrecision", curve_precision, (14,), CURVE_PRECISION),
+            ("curveBoost", curve_boost, (15,), CURVE_BOOST),
+        ):
+            if value is None:
+                continue
+            if name == "curveMode":
+                if not isinstance(value, str) or value not in CURVE_MODES:
+                    raise ValueError("curve mode must be linear, precision, or adaptive")
+            else:
+                self._tuning_level(name, value)
+            levels[name] = value
+            mapped = table[value]
+            values = mapped if isinstance(mapped, tuple) else (mapped,) * len(indices)
+            parameters.extend(zip(indices, values))
+        if not parameters:
+            raise ValueError("Select a response setting to change")
         if not self.connected:
             raise RuntimeError("Connect to the ErgonoMouse before applying tuning")
-
-        vertical_positive, vertical_negative = VERTICAL_SENSITIVITY[levels["vertical"]]
-        movement_value = MOVEMENT_SENSITIVITY[levels["movement"]]
-        rotation_value = ROTATION_SENSITIVITY[levels["rotation"]]
-        parameters = (
-            (1, STABILITY_DEADZONE[levels["stability"]]),
-            (2, movement_value),
-            (3, movement_value),
-            (4, vertical_positive),
-            (5, vertical_negative),
-            (10, rotation_value),
-            (11, rotation_value),
-            (12, rotation_value),
-            (13, CURVE_MODES[curve_mode]),
-            (14, CURVE_PRECISION[levels["curvePrecision"]]),
-            (15, CURVE_BOOST[levels["curveBoost"]]),
-        )
         for index, value in parameters:
-            self._program_command(f">p{index}")
-            self._program_command(f">w{value}")
-        self._program_command(">s")
+            self._ack(f">p{index}")
+            self._ack(f">w{value}")
+        self._ack(">s")
         return levels
 
     def reset_center(self) -> None:
@@ -192,8 +249,10 @@ class SerialSession:
         if sorted(mapping) != list(range(1, len(mapping) + 1)):
             raise ValueError("each logical key number must be assigned exactly once")
         for physical_index, logical_number in enumerate(mapping):
-            self._program_command(f">k{physical_index * 100 + logical_number - 1}")
-        self._program_command(">v")
+            self._ack(f">k{physical_index * 100 + logical_number - 1}")
+        self._ack(">v")
+        if self.keymap() != mapping:
+            raise RuntimeError("Key readback after save did not match")
         return mapping
 
     def keymap(self) -> list[int]:
@@ -225,7 +284,9 @@ class SerialSession:
             raise ValueError("key count must be an integer from 1 to 8")
         if not self.connected:
             raise RuntimeError("Connect to the ErgonoMouse before changing key assignments")
-        self._program_command(">u")
+        self._ack(">u")
+        if self.keymap() != list(range(1, count + 1)):
+            raise RuntimeError("Key readback after reset did not match")
         return list(range(1, count + 1))
 
     def set_axis_mapping(self, inverted: list[str], swap_groups: bool, save: bool = False) -> dict[str, Any]:
@@ -240,34 +301,48 @@ class SerialSession:
         flags = sum(1 << AXIS_NAMES.index(axis) for axis in inverted)
         if swap_groups:
             flags |= 1 << 6
-        self._program_command(f">a{flags}")
+        expected = {"inverted": [axis for axis in AXIS_NAMES if axis in inverted], "swapGroups": swap_groups}
+        # Preview sets both runtime and pending flags. Save only what is
+        # already running, under the server's device lock: never replay
+        # stale UI flags over a controller that changed since the last GET.
+        if not save and self._reply(f">a{flags}") != PE_OK:
+            raise RuntimeError("The controller rejected the axis mapping")
+        if self.axis_mapping() != expected:
+            raise RuntimeError("Axis readback did not match; save not requested")
         if save:
-            self._program_command(">j")
-        return {"inverted": [axis for axis in AXIS_NAMES if axis in inverted], "swapGroups": swap_groups}
+            if self._reply(">j") != PE_OK:
+                raise RuntimeError("The controller did not acknowledge the axis save")
+            if self.axis_mapping() != expected:
+                raise RuntimeError("Axis readback after save did not match")
+        return expected
 
     def axis_mapping(self) -> dict[str, Any]:
+        payload = self._reply(">g")
+        if not re.fullmatch(r"[0-9]{1,3}", payload) or int(payload) > 127:
+            raise RuntimeError("The controller returned an invalid axis mapping")
+        flags = int(payload)
+        return {
+            "inverted": [axis for index, axis in enumerate(AXIS_NAMES) if flags & (1 << index)],
+            "swapGroups": bool(flags & (1 << 6)),
+        }
+
+    def _reply(self, command: str) -> str:
         if not self.connected:
-            raise RuntimeError("Connect to the ErgonoMouse before reading axis mapping")
+            raise RuntimeError("Connect to the ErgonoMouse before reading settings")
+        prefix = "<" + command[1]
         with self._lock:
             after = self._sequence
-        self._program_command(">g")
-        deadline = time.monotonic() + 1.0
-        while time.monotonic() < deadline:
+        self._program_command(command)
+        deadline = time.monotonic() + 1.5
+        while self.connected and time.monotonic() < deadline:
             with self._lock:
-                replies = [
-                    entry["text"] for entry in self._lines
-                    if entry["sequence"] > after and entry["text"].startswith("<g")
-                ]
-            if replies:
-                flags = int(replies[-1][2:])
-                if flags < 0 or flags > 127:
-                    raise RuntimeError("The controller returned an invalid axis mapping")
-                return {
-                    "inverted": [axis for index, axis in enumerate(AXIS_NAMES) if flags & (1 << index)],
-                    "swapGroups": bool(flags & (1 << 6)),
-                }
+                for entry in reversed(self._lines):
+                    if entry["sequence"] <= after:
+                        break
+                    if entry["text"].startswith(prefix):
+                        return entry["text"][2:]
             time.sleep(0.02)
-        raise RuntimeError("The controller did not return its axis mapping")
+        raise RuntimeError(f"No fresh {prefix} reply from the controller; reconnect and check settings")
 
     @staticmethod
     def _tuning_level(name: str, value: int) -> int:
@@ -276,8 +351,8 @@ class SerialSession:
         return value
 
     def _program_command(self, command: str) -> None:
+        self.require_idle(self.port)
         self._connection.write(f"{command}\r\n".encode("ascii"))
-        self._connection.flush()
         time.sleep(0.035)
 
     def output(self, after: int = 0) -> dict[str, Any]:
@@ -295,6 +370,8 @@ class SerialSession:
             "telemetry": telemetry,
             "available": self.available,
             "connected": self.connected,
+            "live": self.live,
+            "session": self.session_id,
             "port": self.port,
         }
 
@@ -302,17 +379,22 @@ class SerialSession:
         return {
             "available": self.available,
             "connected": self.connected,
+            "live": self.live,
+            "session": self.session_id,
             "port": self.port,
             "ports": serial_ports(),
         }
 
-    def _read_loop(self) -> None:
+    def _read_loop(self, connection: Any) -> None:
         buffer = bytearray()
-        while not self._stop.is_set() and self._connection:
+        while self._connection is connection:
             try:
-                chunk = self._connection.read(512)
+                chunk = connection.read(512)
             except Exception as error:
-                self._append(f"Connection lost: {error}", "error")
+                with self._lock:
+                    if connection is self._connection:
+                        self._reader_failed = True
+                self._append(f"Connection lost: {error}", "error", connection)
                 break
             if not chunk:
                 continue
@@ -323,15 +405,20 @@ class SerialSession:
                 raw = bytes(buffer[:index])
                 del buffer[: index + 1]
                 if raw:
-                    self._append(raw.decode("utf-8", errors="replace"))
-        if buffer:
-            self._append(buffer.decode("utf-8", errors="replace"))
+                    self._append(raw.decode("utf-8", errors="replace"), source=connection)
+            if len(buffer) > 4096:
+                buffer.clear()
 
-    def _append(self, text: str, kind: str = "data") -> None:
-        match = TELEMETRY_PATTERN.fullmatch(text.strip())
+    def _append(self, text: str, kind: str = "data", source: Any = None) -> None:
+        match = TELEMETRY_PATTERN.fullmatch(text) if len(text) < 128 else None
         with self._lock:
+            if source is not None and source is not self._connection:
+                return
             if match:
                 values = [int(value) for value in match.groups()]
+                if any(not -32768 <= n <= 32767 for n in values[:6]) or values[6] > 65535:
+                    return
+                self._last_frame = time.monotonic()
                 key_mask = values[6]
                 wheel_position = values[7]
                 if self._last_wheel_position is not None and wheel_position != self._last_wheel_position:
