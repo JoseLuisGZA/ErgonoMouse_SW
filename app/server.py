@@ -73,6 +73,10 @@ class SetupHandler(BaseHTTPRequestHandler):
     def _get(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/api/ports":
+            # Discovery never opens a serial port or runs build-tool checks.
+            self._json({"details": port_details()})
+            return
         if path == "/api/status":
             self._json(status())
             return

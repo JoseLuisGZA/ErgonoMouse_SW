@@ -2,6 +2,12 @@
 
 All notable ErgonoMouse SW releases are documented here. Tags use the `ergonomouse-sw-vX.Y.Z` prefix to avoid collisions with upstream firmware tags.
 
+## 4.4.1-rc.2 — Guided controller discovery (#1)
+
+- Plug in the controller, confirm the new device, then fine-tune using the verified live connection.
+- No automatic port opening or flashing. If several devices appear, reconnect just the controller or choose a port manually.
+- Includes the RC1 Setup fixes below. No firmware or EEPROM format changes.
+
 ## 4.4.1-rc.1 — Explicit Setup port selection (#1)
 
 - Choose and refresh a named serial port across Install, Test motion and Tune. USB details are hints, not a device whitelist.

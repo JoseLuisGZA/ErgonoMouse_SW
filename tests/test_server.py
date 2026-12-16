@@ -45,6 +45,15 @@ class ServerTests(unittest.TestCase):
         self.assertIn('id="keyMappingCard"', body)
         self.assertIn('id="curveMode"', body)
 
+    def test_port_discovery_only_enumerates_devices(self) -> None:
+        devices = {"COM5": {"description": "Pro Micro", "serial": "A"}}
+        with mock.patch("app.server.port_details", return_value=devices), \
+                mock.patch("app.server.status") as status, mock.patch("app.server.serial_session") as link:
+            with urllib.request.urlopen(f"{self.base_url}/api/ports", timeout=3) as response:
+                self.assertEqual(json.load(response), {"details": devices})
+            status.assert_not_called()
+            self.assertEqual(link.mock_calls, [])
+
     def test_status_is_json(self) -> None:
         with urllib.request.urlopen(f"{self.base_url}/api/status", timeout=5) as response:
             body = json.load(response)

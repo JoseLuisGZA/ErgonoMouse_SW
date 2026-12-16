@@ -46,6 +46,8 @@ const state = {
   travelUntil: 0,
   savingAxes: false,
   refreshing: false,
+  disconnecting: false,
+  discovery: { candidate: "", ambiguous: false, manual: false, failed: false },
   serialSequence: 0,
   serialTimer: null,
   serialPollInFlight: false,
@@ -112,6 +114,9 @@ function showScreen(index, updateHistory = true) {
   });
   $("#mobileProgressBar").style.width = `${bounded === 0 ? 0 : (bounded / 7) * 100}%`;
   if (updateHistory) window.history.replaceState(null, "", bounded ? `#step-${bounded}` : "#welcome");
+  if (bounded !== 1) clearSuggestion();
+  if (bounded === 0) state.discovery.manual = false;
+  updateActionAvailability();
   if (bounded === 1 || bounded === 4) refreshStatus(true);
   if (bounded === 5) {
     if (previous !== 5) state.autoConnectAttempted = false;
@@ -166,6 +171,7 @@ function checkTemplate(label, ok, detail) {
 
 function renderStatus(data) {
   const oldDevice = selectedDevice();
+  const previous = state.status?.device.details;
   state.status = data;
   const portable = data.mode === "portable";
   const installReady = portable ? data.installer.ready : data.platformio.ok;
@@ -180,16 +186,113 @@ function renderStatus(data) {
 
   state.configured = data.config.ok;
   populatePorts(ports, oldDevice);
+  discoverPort(previous, oldDevice);
   configureInstallMode(portable);
   updateActionAvailability();
 }
 
-function renderConnection(connected, port) {
-  $("#connectStage").classList.toggle("detected", connected);
-  $("#detectingState").hidden = connected;
-  $("#detectedState").hidden = !connected;
-  $("#connectContinue").disabled = !connected;
-  $("#detectedPort").textContent = connected ? `${port} · Not yet verified` : "USB device connected";
+function clearSuggestion() {
+  state.discovery.candidate = "";
+  state.discovery.ambiguous = false;
+}
+
+// Only an observed arrival is a suggestion. The first snapshot is a baseline,
+// even with just one port. Never replace a pending choice under the pointer.
+function discoverPort(previous, selected) {
+  const discovery = state.discovery;
+  const { details, ports } = state.status.device;
+  if (!previous || state.currentScreen > 1 || selected.port || discovery.manual || state.inspectMode) {
+    clearSuggestion();
+    if (!selectedDevice().port) discovery.failed = false;
+    return;
+  }
+  const pending = discovery.candidate;
+  const added = ports.filter(port => !Object.hasOwn(previous, port));
+  if (pending && JSON.stringify(details[pending]) !== JSON.stringify(previous[pending])) {
+    clearSuggestion();
+    discovery.ambiguous = Boolean(details[pending] || added.length);
+  } else if (added.length) {
+    discovery.ambiguous = Boolean(pending || added.length > 1);
+    discovery.candidate = discovery.ambiguous ? "" : added[0];
+  }
+  if (state.currentScreen === 0 && (discovery.candidate || discovery.ambiguous)) showScreen(1);
+}
+
+function renderConnection(port) {
+  const { manual, candidate, ambiguous, failed } = state.discovery;
+  const live = state.connectedForCalibration;
+  const busy = state.connecting;
+  const guided = state.currentScreen <= 1 && !manual && !port;
+  $("#manualPort").hidden = !guided;
+  $("#portTools").hidden = guided;
+  $("#autoPort").hidden = state.currentScreen > 1 || guided || live || busy;
+  if (state.currentScreen > 1) return;
+  $("#welcomeGuide").textContent = port
+    ? "Port selected. Connect to check the controller or continue with a new installation."
+    : "Plug in your controller. Already plugged in? Unplug it, wait a moment, then reconnect it.";
+  const name = port || candidate;
+  const info = state.status?.device.details[name];
+  let title = "Waiting for a device…";
+  let hint = "Already plugged in? Unplug it, wait a moment, then reconnect it.";
+  if (busy) {
+    title = state.disconnecting ? "Disconnecting…" : "Checking firmware…";
+    hint = "Keep the controller plugged in.";
+  } else if (live) {
+    title = "ErgonoMouse connected";
+    hint = "Firmware recognized. You can tune without reinstalling.";
+  } else if (port) {
+    title = failed ? "Couldn’t verify this controller" : "Port selected";
+    hint = failed ? "Check the cable and close other serial apps, then retry. For a new board, continue with setup."
+      : "Check the firmware to fine-tune, or continue with setup for a new controller.";
+  } else if (manual) {
+    title = "Choose your controller in the Port menu above";
+    hint = "If you’re unsure, unplug it and look for the port that returns when you reconnect.";
+  } else if (ambiguous) {
+    title = "More than one device may have changed";
+    hint = "Unplug just the controller, wait a moment, then reconnect it. Or choose a port manually.";
+  } else if (candidate) {
+    title = info.usb ? "New USB device detected" : "New serial port detected";
+    hint = "Is this the controller you just plugged in?";
+  }
+  $("#connectGuide").textContent = live ? "Your controller is ready to tune."
+    : "Use a USB data cable. Checking the device won’t install firmware.";
+  $("#connectStage").classList.toggle("detected", live);
+  $("#connectionTitle").textContent = title;
+  $("#connectionHint").textContent = hint;
+  $("#connectionDevice").hidden = !name;
+  const description = info?.description || "";
+  $("#connectionDevice").textContent = description.endsWith(`(${name})`) || description === name
+    ? description : [description, name].filter(Boolean).join(" · ");
+  $("#connectionTick").hidden = !live || busy;
+  $("#connectionSpinner").hidden = !busy && Boolean(name || manual || ambiguous);
+  $("#confirmDevice").hidden = !name || live || busy;
+  $("#confirmDevice").textContent = candidate ? "Yes, use this device" : failed ? "Try again" : "Check firmware";
+  $("#rejectDevice").hidden = !candidate;
+  $("#guidedTune").hidden = !live || busy;
+  $("#connectContinue").disabled = !port || busy;
+  $("#connectContinue").hidden = !port || busy;
+  $("#connectContinue").classList.toggle("primary-button", !live);
+  $("#connectContinue").classList.toggle("secondary-button", live);
+  $("#connectContinue").textContent = live ? "Set up again" : "Continue with setup →";
+  $("#refreshStatus").hidden = busy || Boolean(name);
+}
+
+async function confirmDevice() {
+  if (state.currentScreen !== 1 || state.connecting || state.connectedForCalibration) return;
+  const discovery = state.discovery;
+  if (discovery.candidate) {
+    $("#devicePort").value = discovery.candidate;
+    $("#bootloaderPort").checked = false;
+    clearSuggestion();
+  }
+  if (!selectedDevice().port) return;
+  // The server compares the full snapshot again before opening this exact port.
+  discovery.failed = false;
+  if (!await connectCalibration()) {
+    discovery.failed = true;
+    updateActionAvailability();
+    await refreshStatus(true);
+  }
 }
 
 function selectedDevice() {
@@ -234,12 +337,12 @@ function updateActionAvailability() {
   $("#refreshPorts").disabled = locked;
   $("#releasePort").hidden = !state.connectedForCalibration;
   $("#bootloaderPort").disabled = locked || !hasDevice;
-  renderConnection(hasDevice, port);
+  renderConnection(port);
   $("#installContinue").disabled = !hasDevice;
   state.canTune = hasDevice && state.configured;
   $("#installFirmware").disabled = locked || !hasDevice || !state.configured;
   $("#connectCalibration").disabled = !hasDevice || locked;
-  $("#resumeTuning").hidden = !state.configured;
+  $("#resumeTuning").hidden = !state.configured || !hasDevice;
   $("#resumeTuning").disabled = !state.canTune || locked;
   $("#readyFineTune").disabled = !hasDevice || locked;
 }
@@ -249,11 +352,22 @@ async function refreshStatus(silent = false) {
   state.refreshing = true;
   if (!silent) $("#refreshStatus").disabled = true;
   try {
+    if (state.currentScreen <= 1 && state.status) {
+      const { details } = await request("/api/ports", { signal: AbortSignal.timeout(4000) });
+      if (state.currentScreen > 1 || state.installing || state.connecting || state.connectedForCalibration) return;
+      if (JSON.stringify(details) === JSON.stringify(state.status.device.details)) return;
+      const ports = Object.keys(details);
+      renderStatus({ ...state.status, device: { ok: Boolean(ports.length), ports, details } });
+      return;
+    }
     const data = await request("/api/status");
     if (!state.installing && !state.connecting && !state.connectedForCalibration) renderStatus(data);
   } catch (error) {
     if (!state.installing && !state.connecting && !state.connectedForCalibration) {
       $("#devicePort").value = "";
+      $("#bootloaderPort").checked = false;
+      clearSuggestion();
+      state.status = null;
       updateActionAvailability();
       toast(error.message, true);
     }
@@ -622,6 +736,7 @@ async function disconnectCalibration() {
   window.clearInterval(state.serialTimer);
   state.serialTimer = null;
   if (!state.session) return;
+  state.disconnecting = true;
   const closing = request("/api/serial/close", { method: "POST", body: "{}" });
   state.session = null;
   state.connectedForCalibration = false;
@@ -656,6 +771,7 @@ async function disconnectCalibration() {
   } catch (error) {
     toast(error.message, true);
   } finally {
+    state.disconnecting = false;
     state.connecting = false;
     updateActionAvailability();
     await refreshStatus(true);
@@ -1020,7 +1136,31 @@ function bindEvents() {
   $$('[data-go]').forEach((button) => button.addEventListener("click", () => navigate(button.dataset.go)));
   $$('[data-back]').forEach((button) => button.addEventListener("click", () => navigate(state.currentScreen - 1)));
   $("#brandHome").addEventListener("click", (event) => { event.preventDefault(); navigate(0); });
+  $("#autoPort").addEventListener("click", () => {
+    $("#devicePort").value = "";
+    $("#bootloaderPort").checked = false;
+    state.discovery.manual = false;
+    state.discovery.failed = false;
+    clearSuggestion();
+    showScreen(1);
+  });
+  $("#manualPort").addEventListener("click", () => {
+    state.discovery.manual = true;
+    clearSuggestion();
+    updateActionAvailability();
+    $("#devicePort").focus();
+  });
+  $("#confirmDevice").addEventListener("click", confirmDevice);
+  $("#rejectDevice").addEventListener("click", () => {
+    clearSuggestion();
+    updateActionAvailability();
+  });
+  $("#guidedTune").addEventListener("click", () => {
+    if (state.connectedForCalibration && !state.connecting) enterDirectTuning(1);
+  });
   $("#devicePort").addEventListener("change", () => {
+    clearSuggestion();
+    state.discovery.failed = false;
     $("#bootloaderPort").checked = false;
     state.autoConnectAttempted = true;
     updateActionAvailability();
@@ -1093,8 +1233,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   await refreshStatus(true);
   const hashStep = state.inspectMode ? Number(window.location.hash.match(/step-(\d)/)?.[1]) : 0;
   showScreen(Number.isFinite(hashStep) && hashStep > 0 ? hashStep : 0, false);
+  window.setInterval(() => {
+    if (state.currentScreen <= 1 && !document.hidden) refreshStatus(true);
+  }, 650);
   state.statusTimer = window.setInterval(() => {
-    if ([0, 1, 4, 5, 7].includes(state.currentScreen) && !state.connectedForCalibration) refreshStatus(true);
+    if ([4, 5, 7].includes(state.currentScreen) && !state.connectedForCalibration) refreshStatus(true);
     if (state.currentScreen === 5 && !state.connectedForCalibration) prepareMotionConnection();
   }, 2200);
 });

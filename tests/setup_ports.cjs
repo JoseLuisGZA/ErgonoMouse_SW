@@ -26,6 +26,7 @@ const path = require("node:path");
       }
       const data = req.postDataJSON();
       const json = body => route.fulfill({ json: body });
+      if (url === "/api/ports") return json({ details });
       if (url === "/api/status") return json({
         mode: "portable", installer: { ready: true }, config: { ok: true },
         device: { ok: true, ports: Object.keys(details), details }
@@ -33,6 +34,9 @@ const path = require("node:path");
       if (url === "/api/settings") return json({ settings: { edition: "free", controller_style: "knob" } });
       if (url === "/api/install" || url === "/api/serial/open") {
         targets.push([url, data.port]);
+        if (url === "/api/serial/open" && failure === "unknown-device") {
+          return route.fulfill({ status: 400, json: { error: "No verified controller response." } });
+        }
         session = "test-" + targets.length;
         currentPort = data.port;
         return json({ ok: true, port: currentPort, live: true, session });
@@ -61,6 +65,7 @@ const path = require("node:path");
     await page.waitForFunction(() => document.querySelector("#devicePort").options.length === 3);
     assert.equal(await port.inputValue(), "");
     assert.match(await port.textContent(), /COM7 · Pro Micro · USB 1234:5678/);
+    await page.click("#manualPort");
     await port.selectOption("COM7");
     await page.click("#refreshPorts");
     await page.waitForFunction(() => !state.refreshing);
@@ -105,6 +110,7 @@ const path = require("node:path");
     assert.equal(await port.inputValue(), "");
     assert.ok(await page.isDisabled("#connectCalibration"));
     await page.evaluate(() => showScreen(0));
+    await page.click("#manualPort");
     await port.selectOption("COM5");
     await page.click("#resumeTuning");
     await page.waitForSelector("#finishTuning:enabled");
@@ -185,8 +191,84 @@ const path = require("node:path");
     assert.deepEqual(stored, unsaved);
     assert.deepEqual(tunes, [["COM7", { movement: 6 }]]);
     assert.deepEqual(keys, []);
+    // Guided discovery: never select or open a device on enumeration alone.
+    const guidedStart = targets.length;
+    const writes = [];
+    page.on("request", req => {
+      const url = new URL(req.url()).pathname;
+      if (req.method() !== "GET" && !["/api/serial/open", "/api/serial/close"].includes(url)) writes.push(url);
+    });
+    delete details.COM5;
+    await page.goto("http://setup.test/");
+    await page.waitForFunction(() => state.statusTimer !== null);
+    const scan = async () => {
+      await page.waitForFunction(() => !state.refreshing);
+      await page.evaluate(() => refreshStatus(true));
+    };
+    assert.ok(await page.isHidden("#devicePort"));
+    assert.equal(await port.inputValue(), "");
+    await page.click('[data-go="1"]');
+    await scan();
+    assert.ok(await page.isHidden("#confirmDevice"), "one existing port is only a baseline");
+    const board = { description: "Pro Micro", usb: "USB 1234:5678", serial: "A" };
+    details.COM5 = board;
+    details.COM6 = { description: "Other" };
+    await scan();
+    assert.match(await page.textContent("#connectionTitle"), /More than one/);
+    delete details.COM6;
+    await scan();
+    assert.ok(await page.isHidden("#confirmDevice"), "do not guess by elimination");
+    delete details.COM5;
+    await scan();
+    details.COM5 = board;
+    await scan();
+    assert.match(await page.textContent("#connectionDevice"), /Pro Micro · COM5/);
+    await page.click("#rejectDevice");
+    await scan();
+    assert.ok(await page.isHidden("#confirmDevice"));
+    delete details.COM5;
+    await scan();
+    details.COM5 = board;
+    await scan();
+    delete details.COM5;
+    await scan();
+    assert.ok(await page.isHidden("#confirmDevice"), "unplugging cancels the offer");
+    details.COM5 = board;
+    await scan();
+    details.COM5 = { ...board, serial: "B" };
+    await scan();
+    assert.ok(await page.isHidden("#confirmDevice"), "changed identity invalidates offer");
+    delete details.COM5;
+    await scan();
+    await page.click("#brandHome");
+    details.COM5 = board;
+    await page.waitForSelector("#confirmDevice"); // real timer on welcome
+    assert.equal(await port.inputValue(), "");
+    assert.equal(targets.length, guidedStart);
+    failure = "unknown-device";
+    await page.click("#confirmDevice");
+    await page.waitForFunction(() => state.discovery.failed);
+    assert.ok(await page.isHidden("#guidedTune"));
+    assert.ok(await page.isEnabled("#connectContinue"), "new boards can use full setup");
+    await page.click("#autoPort");
+    assert.equal(await port.inputValue(), "");
+    delete details.COM5;
+    await scan();
+    details.COM5 = board;
+    await scan();
+    failure = "";
+    await page.click("#confirmDevice");
+    await page.waitForSelector("#guidedTune");
+    assert.match(await page.textContent("#connectionTitle"), /ErgonoMouse connected/);
+    await page.click("#guidedTune");
+    await page.waitForSelector("#applyTuning:enabled");
+    assert.deepEqual(targets.slice(guidedStart), [["/api/serial/open", "COM5"], ["/api/serial/open", "COM5"]]);
+    await page.click("#tuningBack");
+    await page.waitForFunction(() => state.currentScreen === 1 && !state.session);
+    assert.ok(await page.isHidden("#guidedTune"));
+    assert.deepEqual(writes, [], "discovery and entering Tune must not install or save");
     assert.deepEqual(errors, []);
-    console.log("PASS: named picker, refresh, Tune readback, stale disconnect, Install, travel disconnect, selective writes, reconnect save, stale and failed saves, explicit Apply and Finish");
+    console.log("PASS: guided discovery, decline, ambiguous and replaced devices, verification, session reuse, named picker, refresh, Tune readback, stale disconnect, Install, travel disconnect, selective writes, reconnect save, stale and failed saves, explicit Apply and Finish");
   } finally {
     await browser.close();
   }

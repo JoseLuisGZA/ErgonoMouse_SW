@@ -44,16 +44,20 @@ Open <http://127.0.0.1:8765> if the browser does not open automatically.
 The first-run walkthrough will:
 
 1. Welcome the user with a private, account-free five-minute setup;
-2. List serial ports and explain how to select the controller and recover USB;
+2. Suggest a newly connected port, ask for confirmation, and check the controller;
 3. Identify the Free or Complete build through visual, physical questions;
 4. Prevent impossible pin combinations without exposing firmware internals;
 5. Install the matching verified firmware with a single primary action;
 6. Validate centre, travel and all six motions one task at a time;
 7. Finish with a concise readiness summary and an optional advanced path.
 
-### Selecting a port (Setup 4.4.1-rc.1)
+### Connecting a controller (Setup 4.4.1-rc.2)
 
-Use **Port** in the header, even if only one port is listed. On Windows, compare Device Manager → Ports (COM & LPT) before and after unplugging the Pro Micro, then reconnect and **Refresh**. Select the returning port, not an unrelated COM1. Names and USB IDs are hints; clones are supported. Close serial monitors if the port is busy. **Disconnect** before switching controllers.
+Open Setup, then plug in the controller. If it’s already plugged in, unplug it, wait a moment and reconnect it. Setup watches the list of ports without opening them. When one new port appears, confirm **Yes, use this device** only if it’s yours. **No, keep looking** dismisses that suggestion. If several ports appear together, reconnect just the controller.
+
+Confirmation checks for live ErgonoMouse firmware. It does not install firmware or save settings. For a blank board, use **Continue with setup** to select the model and review installation separately. A failed check can also mean a busy port or a bad cable; it does not mean you need to reinstall.
+
+**Choose a port manually** is available in the header. Names and USB IDs are hints; clones are supported. Close serial monitors if the port is busy. **Disconnect** before switching controllers.
 
 For an existing 4.4.0 setup, select the controller and choose **Fine-tune existing setup**; no firmware reinstall is needed. A live connection requires axis readback and fresh motion data. Axis changes preview immediately. **Apply** and **Save and finish** require matching runtime readback and a save acknowledgment. To verify retention, unplug and reconnect the controller, then reopen Tune and check the switches.
 

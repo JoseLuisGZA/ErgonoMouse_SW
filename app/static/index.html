@@ -16,7 +16,9 @@
           <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
           <span>ErgonoMouse <b>Setup</b></span>
         </a>
-        <div class="port-tools">
+        <button type="button" class="text-button" id="manualPort" aria-controls="portTools">Choose a port manually</button>
+        <div class="port-tools" id="portTools" hidden>
+          <button type="button" class="text-button" id="autoPort" hidden>Find automatically</button>
           <label for="devicePort">Port</label>
           <select id="devicePort"><option value="">Select a serial port</option></select>
           <button type="button" class="text-button" id="refreshPorts">Refresh</button>
@@ -59,10 +61,10 @@
             <div class="screen-copy welcome-copy">
               <p class="eyebrow">Welcome</p>
               <h1 id="welcomeTitle">Let’s set up your<br />ErgonoMouse.</h1>
-              <p class="lead">New controller? Choose Get started. Already set up? Choose your controller in the Port menu above, then select Fine-tune existing setup.</p>
+              <p class="lead" id="welcomeGuide">Plug in your controller. We’ll look for the new device so you don’t have to guess the port.</p>
               <div class="time-note"><span>≈ 5 min</span><span>No account</span><span>No command line</span></div>
               <div class="welcome-actions">
-                <button class="primary-button" type="button" data-go="1">Get started <span>→</span></button>
+                <button class="primary-button" type="button" data-go="1">Connect your controller <span>→</span></button>
                 <button class="text-button" id="resumeTuning" type="button" hidden>Fine-tune existing setup</button>
               </div>
             </div>
@@ -72,7 +74,7 @@
             <div class="screen-copy compact-copy">
               <p class="step-kicker">Step 1 of 7</p>
               <h1 id="connectTitle">Connect your controller.</h1>
-              <p class="lead">Connect with a USB data cable. The Port menu updates automatically.</p>
+              <p class="lead" id="connectGuide">Plug your controller into a USB port using a data cable.</p>
             </div>
 
             <div class="connect-stage" id="connectStage">
@@ -81,19 +83,23 @@
                 <div class="cable"><i></i></div>
                 <svg class="connect-icon lucide lucide-monitor" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
               </div>
-              <div class="detecting-state" id="detectingState">
-                <span class="spinner"></span>
-                <div><b>Choose your controller in the Port menu</b><small>Not sure which port? Unplug the controller, wait for its port to disappear, then reconnect and choose the port that returns.</small></div>
+              <div class="connection-message" role="status">
+                <span class="spinner" id="connectionSpinner"></span>
+                <span class="success-ring" id="connectionTick" hidden>✓</span>
+                <b id="connectionTitle">Waiting for a device…</b>
+                <span id="connectionDevice" hidden></span>
+                <p id="connectionHint">Already plugged in? Unplug it, wait a moment, then reconnect it.</p>
               </div>
-              <div class="detected-state" id="detectedState" hidden>
-                <span class="success-ring">✓</span>
-                <div><b>Port selected</b><small id="detectedPort">USB device connected</small></div>
+              <div class="connection-actions">
+                <button class="primary-button" id="confirmDevice" type="button" hidden>Yes, use this device</button>
+                <button class="text-button" id="rejectDevice" type="button" hidden>No, keep looking</button>
+                <button class="primary-button" id="guidedTune" type="button" hidden>Fine-tune existing setup</button>
               </div>
             </div>
 
             <details class="help-disclosure">
               <summary>Not showing up?</summary>
-              <div><b>Try these in order:</b><ol><li>Reconnect both ends of the cable.</li><li>Try a cable known to transfer phone data.</li><li>Try another USB port—avoid unpowered hubs.</li><li>Select Refresh to check the Port menu again.</li></ol></div>
+              <div><b>Try these in order:</b><ol><li>Reconnect both ends of the cable.</li><li>Try a cable known to transfer phone data.</li><li>Try another USB port—avoid unpowered hubs.</li><li>Choose a port manually in the header, then select Refresh.</li></ol></div>
             </details>
 
             <div class="screen-actions">
