@@ -15,14 +15,16 @@ Although the ErgonoMouse works with CAD and other compatible applications, we re
 
 ## Install it — no developer tools
 
-Verified 4.4.0 downloads:
+4.4.1 stable downloads:
 
-- **Windows x64:** [Setup installer (`.exe`)](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.0/ErgonoMouse-Setup-4.4.0-windows-x86_64-setup.exe) · [SHA-256](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.0/ErgonoMouse-Setup-4.4.0-windows-x86_64-setup.exe.sha256)
-- **macOS Apple Silicon (M1 or newer):** [DMG](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.0/ErgonoMouse-Setup-4.4.0-macos-arm64.dmg) · [SHA-256](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.0/ErgonoMouse-Setup-4.4.0-macos-arm64.dmg.sha256)
-- **macOS Intel:** [DMG](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.0/ErgonoMouse-Setup-4.4.0-macos-x86_64.dmg) · [SHA-256](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.0/ErgonoMouse-Setup-4.4.0-macos-x86_64.dmg.sha256)
-- **Linux x64:** [AppImage](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.0/ErgonoMouse-Setup-4.4.0-linux-x86_64.AppImage) · [SHA-256](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.0/ErgonoMouse-Setup-4.4.0-linux-x86_64.AppImage.sha256)
-- **Linux x64:** [Portable ZIP](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.0/ErgonoMouse-Setup-4.4.0-linux-x86_64.zip) · [SHA-256](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.0/ErgonoMouse-Setup-4.4.0-linux-x86_64.zip.sha256)
-- [View all 4.4.0 release files](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/tag/ergonomouse-sw-v4.4.0)
+> **Windows:** The installer and app are unsigned. On VirusTotal, 3/69 engines flagged the RC2 installer and 3/69 flagged the RC2 app. These detections are not confirmed false positives. Those results apply only to RC2, not the new 4.4.1 stable binaries. Verify each download against its published SHA-256 checksum and do not disable security protections.
+
+- **Windows x64:** [Setup installer (`.exe`)](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.1/ErgonoMouse-Setup-4.4.1-windows-x86_64-setup.exe) · [SHA-256](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.1/ErgonoMouse-Setup-4.4.1-windows-x86_64-setup.exe.sha256)
+- **macOS Apple Silicon (M1 or newer):** [DMG](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.1/ErgonoMouse-Setup-4.4.1-macos-arm64.dmg) · [SHA-256](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.1/ErgonoMouse-Setup-4.4.1-macos-arm64.dmg.sha256)
+- **macOS Intel:** [DMG](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.1/ErgonoMouse-Setup-4.4.1-macos-x86_64.dmg) · [SHA-256](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.1/ErgonoMouse-Setup-4.4.1-macos-x86_64.dmg.sha256)
+- **Linux x64:** [AppImage](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.1/ErgonoMouse-Setup-4.4.1-linux-x86_64.AppImage) · [SHA-256](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.1/ErgonoMouse-Setup-4.4.1-linux-x86_64.AppImage.sha256)
+- **Linux x64:** [Portable ZIP](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.1/ErgonoMouse-Setup-4.4.1-linux-x86_64.zip) · [SHA-256](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/download/ergonomouse-sw-v4.4.1/ErgonoMouse-Setup-4.4.1-linux-x86_64.zip.sha256)
+- [View all 4.4.1 release files](https://github.com/JoseLuisGZA/ErgonoMouse_SW/releases/tag/ergonomouse-sw-v4.4.1)
 
 1. Download the package for your operating system above.
 2. Windows: run the Setup installer. macOS: open the DMG and copy the app to Applications. Linux: open the AppImage.
@@ -51,7 +53,7 @@ The first-run walkthrough will:
 6. Validate centre, travel and all six motions one task at a time;
 7. Finish with a concise readiness summary and an optional advanced path.
 
-### Connecting a controller (Setup 4.4.1-rc.2)
+### Connecting a controller (Setup 4.4.1)
 
 Open Setup, then plug in the controller. If it’s already plugged in, unplug it, wait a moment and reconnect it. Setup watches the list of ports without opening them. When one new port appears, confirm **Yes, use this device** only if it’s yours. **No, keep looking** dismisses that suggestion. If several ports appear together, reconnect just the controller.
 

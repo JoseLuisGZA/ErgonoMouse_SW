@@ -173,40 +173,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mapfile -d '' release_files < <(find release-artifacts -type f -print0)
-          notes=(--generate-notes)
-          if [[ "$GITHUB_REF_NAME" == "ergonomouse-sw-v4.4.1-rc.2" ]]; then
-            notes=(--notes "This preview replaces 4.4.1-rc.1. Open Setup, plug in your controller and confirm the new device. If already connected, unplug it, wait a moment and reconnect. Choose Fine-tune existing setup after verification. Manual port selection is still available. No firmware reinstall is needed for existing 4.4.0 controllers. Windows and Linux x64 only. Physical USB testing is pending.")
-          fi
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --title "ErgonoMouse SW ${GITHUB_REF_NAME#ergonomouse-sw-v}" \
-            "${notes[@]}" \
+            --generate-notes \
             --prerelease \
             "${release_files[@]}"
-
-      - name: Verify published RC2 assets and retire only the superseded RC1 prerelease
-        if: github.repository == 'JoseLuisGZA/ErgonoMouse_SW' && github.ref == 'refs/tags/ergonomouse-sw-v4.4.1-rc.2'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          api="repos/$GITHUB_REPOSITORY/releases"
-          gh api "$api/tags/$GITHUB_REF_NAME" > candidate.json
-          python3 - <<'PYTHON'
-          import hashlib, json
-          from pathlib import Path
-          release = json.loads(Path("candidate.json").read_text())
-          assert release["tag_name"] == "ergonomouse-sw-v4.4.1-rc.2"
-          assert release["prerelease"] and not release["draft"]
-          filenames = {"ErgonoMouse-Setup-4.4.1-rc.2-" + suffix + checksum
-                       for suffix in ("windows-x86_64-setup.exe", "windows-x86_64.zip",
-                                      "linux-x86_64.AppImage", "linux-x86_64.zip")
-                       for checksum in ("", ".sha256")}
-          local = {p.name: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
-                   for p in Path("release-artifacts").rglob("*") if p.is_file()}
-          assert local.keys() == filenames and len(release["assets"]) == 8
-          assert local == {a["name"]: a["digest"] for a in release["assets"] if a["state"] == "uploaded"}
-          PYTHON
-          gh api "$api/484858518" | jq -e '.id == 484858518 and .tag_name == "ergonomouse-sw-v4.4.1-rc.1" and .prerelease == true and .draft == false'
-          gh api --method DELETE "$api/484858518"

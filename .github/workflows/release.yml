@@ -207,11 +207,17 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "${release_files[@]}"
           else
             release_flags=()
+            notes=(--generate-notes)
+            if [[ "$GITHUB_REF_NAME" == "ergonomouse-sw-v4.4.1" ]]; then
+              notes=(--notes "Open Setup, plug in your controller and confirm the suggested port, or choose a port manually. Once connected, choose **Fine-tune existing setup**. Existing 4.4.0 controllers need no firmware reinstall.
+
+          **Windows:** The installer and app are unsigned. On VirusTotal, 3/69 engines flagged the RC2 installer and 3/69 flagged the RC2 app. These detections are not confirmed false positives. Those results apply only to RC2, not the new 4.4.1 stable binaries. Verify each download against its published SHA-256 checksum and do not disable security protections.")
+            fi
             if [[ "$GITHUB_REF_NAME" == *-rc.* ]]; then release_flags+=(--prerelease); fi
             gh release create "$GITHUB_REF_NAME" \
               --repo "$GITHUB_REPOSITORY" \
               --title "ErgonoMouse SW ${GITHUB_REF_NAME#ergonomouse-sw-v}" \
-              --generate-notes \
+              "${notes[@]}" \
               "${release_flags[@]}" \
               "${release_files[@]}"
           fi

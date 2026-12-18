@@ -2,6 +2,14 @@
 
 All notable ErgonoMouse SW releases are documented here. Tags use the `ergonomouse-sw-vX.Y.Z` prefix to avoid collisions with upstream firmware tags.
 
+## 4.4.1 — Guided controller discovery
+
+- Plug in your controller and confirm the suggested port, or choose one manually. Setup checks the connection before offering live tuning.
+- Setup now checks device replies and reports save failures. Tuning leaves untouched response groups alone.
+- Existing 4.4.0 controllers need no firmware reinstall. No firmware or EEPROM format changes.
+
+> **Windows:** The installer and app are unsigned. On VirusTotal, 3/69 engines flagged the RC2 installer and 3/69 flagged the RC2 app. These detections are not confirmed false positives. Those results apply only to RC2, not the new 4.4.1 stable binaries. Verify each download against its published SHA-256 checksum and do not disable security protections.
+
 ## 4.4.1-rc.2 — Guided controller discovery (#1)
 
 - Plug in the controller, confirm the new device, then fine-tune using the verified live connection.
